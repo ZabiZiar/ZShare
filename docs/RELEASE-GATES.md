@@ -1,0 +1,11 @@
+# Alpha release gates
+- Python and Kotlin CI pass on the target environments.
+- Provision distinct device certificates and verify out-of-band fingerprints before any transfer.
+- Reject unknown peers, mismatched fingerprints and malformed offers.
+- Test Windows-to-Android, Android-to-Windows and Windows-to-Windows.
+- Test empty files, Unicode, files over 4 GiB, interruption, disk exhaustion and duplicate names.
+- Replace or adapt hard-link publication for Android Storage Access Framework and unsupported filesystems.
+- Integrate progress callbacks and explicit cancellation.
+- Measure throughput on real Wi-Fi devices; report hardware, link conditions, disk and hashing overhead.
+- Package Windows and Android applications, scan dependencies, and verify artifacts before release.
+- Never publish private signing keys or user files.
