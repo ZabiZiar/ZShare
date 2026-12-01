@@ -1,4 +1,4 @@
-plugins { kotlin("jvm") version "2.0.21" }
+plugins { kotlin("jvm") }
 kotlin { jvmToolchain(17) }
 dependencies {
     compileOnly("org.json:json:20240303")
