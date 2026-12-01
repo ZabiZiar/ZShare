@@ -1,3 +1,11 @@
+from contextlib import contextmanager
+
+@contextmanager
+def socket_pair():
+    a, b = socket.socketpair()
+    with a, b:
+        yield a, b
+
 import socket
 import tempfile
 import threading
@@ -11,7 +19,7 @@ class TransferTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
             source = Path(src) / "test.bin"
             source.write_bytes(bytes(range(256)) * 4096)
-            with socket.socketpair() as (a,b), ThreadPoolExecutor(max_workers=1) as pool:
+            with socket_pair() as (a,b), ThreadPoolExecutor(max_workers=1) as pool:
                 a.settimeout(5)
                 b.settimeout(5)
                 future = pool.submit(receive_file,b,dst,lambda name,size: True)
@@ -22,7 +30,7 @@ class TransferTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
             source = Path(src) / "test.bin"
             source.write_bytes(b"test")
-            with socket.socketpair() as (a,b), ThreadPoolExecutor(max_workers=1) as pool:
+            with socket_pair() as (a,b), ThreadPoolExecutor(max_workers=1) as pool:
                 a.settimeout(5)
                 b.settimeout(5)
                 future = pool.submit(receive_file,b,dst,lambda name,size: False)
