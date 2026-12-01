@@ -17,7 +17,7 @@ def safe_name(name):
         raise ValueError("Reserved filename")
     return name
 
-def send_file(stream, path):
+def send_file(stream, path, progress=None):
     path = Path(path)
     name = safe_name(path.name)
     with path.open("rb") as source:
@@ -34,12 +34,12 @@ def send_file(stream, path):
         response = receive_frame(stream)
         if response.get("type") != "accept" or response.get("id") != transfer_id:
             return False
-        actual = send_payload(stream, source, length)
+        actual = send_payload(stream, source, length, progress)
         response = receive_frame(stream)
         return (hmac.compare_digest(actual, expected) and
                 response.get("type") == "complete" and response.get("id") == transfer_id)
 
-def receive_file(stream, directory, approve):
+def receive_file(stream, directory, approve, progress=None):
     offer = receive_frame(stream)
     if offer.get("type") != "offer":
         raise ValueError("Expected offer")
@@ -67,7 +67,7 @@ def receive_file(stream, directory, approve):
         with tempfile.NamedTemporaryFile(dir=directory, prefix=".zshare-", delete=False) as output:
             temporary = Path(output.name)
             send_frame(stream, {"type":"accept","id":transfer_id})
-            actual = receive_payload(stream, output, length)
+            actual = receive_payload(stream, output, length, progress)
             if not hmac.compare_digest(actual, expected):
                 send_frame(stream, {"type":"error","id":transfer_id})
                 raise ValueError("Integrity mismatch")
