@@ -40,7 +40,7 @@ def validate_length(length):
     if type(length) is not int or not 0 <= length <= MAX_FILE:
         raise ValueError("Invalid file length")
 
-def send_payload(stream, source, length):
+def send_payload(stream, source, length, progress=None):
     validate_length(length)
     digest = hashlib.sha256()
     remaining = length
@@ -51,9 +51,11 @@ def send_payload(stream, source, length):
         stream.sendall(chunk)
         digest.update(chunk)
         remaining -= len(chunk)
+        if progress is not None:
+            progress(len(chunk))
     return digest.hexdigest()
 
-def receive_payload(stream, destination, length):
+def receive_payload(stream, destination, length, progress=None):
     validate_length(length)
     digest = hashlib.sha256()
     remaining = length
@@ -65,4 +67,6 @@ def receive_payload(stream, destination, length):
             raise IOError("Incomplete disk write")
         digest.update(chunk)
         remaining -= len(chunk)
+        if progress is not None:
+            progress(len(chunk))
     return digest.hexdigest()
