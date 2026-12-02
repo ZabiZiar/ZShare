@@ -13,6 +13,17 @@ def render_bundle(payload):
         return output.getvalue()
 
 
+def render_pc_qr(payload, max_pixels):
+    """Render whole QR modules at the screen's pixel density, without resampling."""
+    code = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=4)
+    code.add_data(payload)
+    code.make(fit=True)
+    code.box_size = max(1, max_pixels // (code.modules_count + 2 * code.border))
+    with BytesIO() as output:
+        code.make_image().save(output, format="PNG")
+        return output.getvalue()
+
+
 def read_bundle(path):
     with Image.open(path) as image:
         if image.width * image.height > 24_000_000:

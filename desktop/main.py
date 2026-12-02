@@ -15,7 +15,7 @@ from ztp.direct_link import DirectLink, remove_profile
 from ztp.qr_camera import scan_camera
 from ztp.lan_pairing import LanPairing
 from ztp.discovery import find_direct_receiver
-from ztp.qr_image import render_bundle, read_bundle
+from ztp.qr_image import render_bundle, read_bundle, render_pc_qr
 from ztp.progress import Progress
 from ztp.history import History
 from ztp.identity import create_identity
@@ -210,13 +210,29 @@ def main(smoke_directory=None):
             return
         cancel = Event()
         dialog = QDialog(window)
-        dialog.setWindowTitle("Connect from your phone")
+        dialog.setWindowTitle("ZShare PC connection QR")
+        dialog.setMaximumWidth(390)
         box = QVBoxLayout(dialog)
-        box.addWidget(QLabel("Connect both devices to the same Wi-Fi and tap Scan PC QR on your phone."))
+        instructions = QLabel("On your phone, open ZShare and tap Scan PC QR. Use the same Wi-Fi on both devices.")
+        instructions.setWordWrap(True)
+        box.addWidget(instructions)
         qr = QLabel()
+        qr.setAccessibleName("ZShare PC connection QR")
         code = QPixmap()
-        code.loadFromData(render_bundle(server.payload), "PNG")
-        qr.setPixmap(code.scaledToWidth(435, Qt.TransformationMode.FastTransformation))
+        screen = window.screen()
+        available = screen.availableGeometry()
+        target = min(290, max(150, min(available.width(), available.height()) - 180))
+        density = screen.devicePixelRatio()
+        try:
+            if not code.loadFromData(render_pc_qr(server.payload, int(target * density)), "PNG"):
+                raise ValueError("Could not render the connection QR.")
+        except Exception as error:
+            server.close()
+            dialog.deleteLater()
+            status.setText(f"Could not show QR: {error}")
+            return
+        code.setDevicePixelRatio(density)
+        qr.setPixmap(code)
         qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
         box.addWidget(qr)
         button = QPushButton("Cancel")
@@ -436,6 +452,10 @@ def main(smoke_directory=None):
         image.write_bytes(render_bundle(export_bundle(cert.read_bytes())))
         if import_bundle(read_bundle(image), own_fp) != cert.read_bytes():
             raise RuntimeError("Packaged pairing check failed")
+        from io import BytesIO
+        pc_payload = "zshare:pc:v1:" + local_bundle
+        if read_bundle(BytesIO(render_pc_qr(pc_payload, 290))) != pc_payload:
+            raise RuntimeError("Compact PC QR check failed")
         QTimer.singleShot(100, app.quit)
     result = app.exec()
     if job is not None:

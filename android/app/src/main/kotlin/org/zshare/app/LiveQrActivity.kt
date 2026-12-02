@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Size
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -22,10 +23,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.TorchState
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.view.PreviewView
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
@@ -46,6 +50,7 @@ class LiveQrActivity : ComponentActivity() {
     @Volatile private var delivered = false
     @Volatile private var readingGallery = false
     private var lastFrame = 0L
+    private var lastInvalidCode: String? = null
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         if (allowed) startCamera() else status.text = "Camera permission denied. Use Gallery to read a QR image."
@@ -74,6 +79,8 @@ class LiveQrActivity : ComponentActivity() {
         preview = PreviewView(this).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
+            contentDescription = "Camera preview. Tap to focus."
+            setOnClickListener { focusCamera() }
         }
         surface.addView(preview)
         surface.addView(ScanFrame())
@@ -138,17 +145,37 @@ class LiveQrActivity : ComponentActivity() {
             runCatching {
                 val provider = future.get()
                 val viewfinder = Preview.Builder().build().apply { setSurfaceProvider(preview.surfaceProvider) }
-                val analysis = ImageAnalysis.Builder()
+                val resolution = ResolutionSelector.Builder().setResolutionStrategy(
+                    ResolutionStrategy(Size(1280, 960), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
+                ).build()
+                val analysis = ImageAnalysis.Builder().setResolutionSelector(resolution)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                 analysis.setAnalyzer(analyzer, ::scanFrame)
                 val active = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, viewfinder, analysis)
                 camera = active
+                var initialFocus = false
+                preview.previewStreamState.observe(this) { state ->
+                    if (!initialFocus && state == PreviewView.StreamState.STREAMING) {
+                        initialFocus = true
+                        focusCamera()
+                    }
+                }
                 torch.visibility = if (active.cameraInfo.hasFlashUnit()) View.VISIBLE else View.GONE
                 active.cameraInfo.torchState.observe(this) { state ->
                     torch.text = if (state == TorchState.ON) "Flashlight on" else "Flashlight off"
                 }
             }.onFailure { status.text = "Camera unavailable. Use Gallery to read a QR image." }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun focusCamera() {
+        val active = camera ?: return
+        if (preview.width == 0 || preview.height == 0) return
+        val point = preview.meteringPointFactory.createPoint(preview.width / 2f, preview.height / 2f)
+        val focus = FocusMeteringAction.Builder(point).build()
+        if (active.cameraInfo.isFocusMeteringSupported(focus)) {
+            active.cameraControl.startFocusAndMetering(focus)
+        }
     }
 
     private fun scanFrame(image: ImageProxy) {
@@ -186,12 +213,20 @@ class LiveQrActivity : ComponentActivity() {
 
     private fun acceptCode(code: String) {
         if (delivered || isFinishing || isDestroyed) return
-        if (!PcPairing.isPcCode(code)) {
-            status.text = "Use the connection QR shown in ZShare on your PC."
+        val payload = code.trim()
+        if (!PcPairing.isPcCode(payload)) {
+            if (lastInvalidCode == payload) return
+            lastInvalidCode = payload
+            status.text = if (payload.startsWith("zshare:direct:")) {
+                "Phone QR detected. On Windows, click Show connection QR."
+            } else {
+                "QR read, but it is not a ZShare PC code. On Windows, click Show connection QR."
+            }
             return
         }
+        status.text = "PC QR detected. Connecting…"
         delivered = true
-        setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_QR, code))
+        setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_QR, payload))
         finish()
     }
 
