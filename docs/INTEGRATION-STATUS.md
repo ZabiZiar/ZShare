@@ -11,3 +11,5 @@ Windows and Android advertise while waiting for a file. Choose Find nearby recei
 Run the desktop suite with `python -m unittest discover -s tests -v` and the Kotlin suite with `gradle -p android :core:test` (Gradle 8.10.2, JDK 17, Android SDK 35). The Android Preview APK and Windows Preview EXE workflows package development builds.
 
 Open release gates include physical-device transfers, interruption recovery, background transfers, large-file and disk-exhaustion tests, and measured Wi-Fi throughput. Desktop receive requires a destination filesystem supporting hard links.
+
+Each app keeps the latest 100 completed transfers on the device. The history records the filename, direction and completion time. The desktop and launcher use the original ZShare V6 logo.

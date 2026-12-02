@@ -2,17 +2,19 @@
 import sys
 import os
 import socket
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
 from threading import Event
 from PySide6.QtCore import Qt, Signal, QThread, QTimer, Slot
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPushButton,
-    QFileDialog, QLineEdit, QPlainTextEdit, QMessageBox, QDialog, QInputDialog, QListWidget, QListWidgetItem)
+    QFileDialog, QLineEdit, QPlainTextEdit, QMessageBox, QScrollArea, QDialog, QInputDialog, QListWidget, QListWidgetItem)
 from ztp.discovery import Discovery, advertise_receiver
 from ztp.qr_image import render_bundle, read_bundle
 from ztp.progress import Progress
+from ztp.history import History
 from ztp.identity import create_identity
 from ztp.pairing_bundle import export_bundle, import_bundle
 from ztp.pairing import fingerprint, normalize
@@ -73,9 +75,21 @@ def main(smoke_directory=None):
     window = QWidget()
     window.setWindowTitle("ZShare V7 — Functional Alpha")
     window.resize(760, 650)
-    window.setStyleSheet("QWidget { background:#0f172a;color:#f8fafc;font-size:15px; } QPushButton { background:#2563eb;padding:10px;border-radius:6px; } QLineEdit,QPlainTextEdit { background:#1e293b;padding:6px; }")
-    layout = QVBoxLayout(window)
-    layout.addWidget(QLabel("ZShare • Secure offline transfer"))
+    window.setStyleSheet("QWidget { background:#131f2a;color:#ecf4f8;font-size:15px; } QPushButton { background:#244254;padding:10px;border-radius:6px; } QLineEdit,QPlainTextEdit { background:#1e293b;padding:6px; }")
+    outer = QVBoxLayout(window)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    outer.addWidget(scroll)
+    content = QWidget()
+    scroll.setWidget(content)
+    layout = QVBoxLayout(content)
+    root = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+    logo = QPixmap(str(root / "shared/res/drawable-nodpi/zshare_logo.png"))
+    window.setWindowIcon(QIcon(logo))
+    brand = QLabel()
+    brand.setAccessibleName("ZShare")
+    brand.setPixmap(logo.scaledToHeight(60, Qt.TransformationMode.SmoothTransformation))
+    layout.addWidget(brand)
     identity = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ZShare" / "identity"
     if smoke_directory is not None:
         identity = smoke_directory / "identity"
@@ -151,6 +165,34 @@ def main(smoke_directory=None):
     discover.clicked.connect(find_receiver)
     layout.addWidget(discover)
     buttons = [discover]
+    history = History(identity.parent / "transfers.sqlite3")
+
+    def record(name, direction):
+        try:
+            history.record(name, direction)
+        except sqlite3.Error:
+            # The transfer has already committed on the receiver.
+            pass
+
+    def show_history():
+        dialog = QDialog(window)
+        dialog.resize(530, 360)
+        dialog.setWindowTitle("Recent transfers")
+        box = QVBoxLayout(dialog)
+        items = QListWidget()
+        try:
+            for date, direction, name in history.recent():
+                items.addItem(f"{date}  •  {direction}  •  {name}")
+            if items.count() == 0:
+                items.addItem("No completed transfers yet.")
+        except sqlite3.Error as error:
+            items.addItem(f"Cannot read history: {error}")
+        box.addWidget(items)
+        dialog.exec()
+
+    history_button = QPushButton("Recent transfers")
+    history_button.clicked.connect(show_history)
+    layout.addWidget(history_button)
     stop = QPushButton("Stop after current file")
     stop.setEnabled(False)
     layout.addWidget(stop)
@@ -245,6 +287,7 @@ def main(smoke_directory=None):
                                     return f"Saved {completed}/{count}. Stopped: {error}"
                                 if saved is None:
                                     return f"Saved {completed}/{count}. File rejected."
+                                record(saved.name, "Received")
                                 completed += 1
                     return f"Saved {completed} file(s) to {selected}"
                 ctx = client_context(cert, key, trust)
@@ -261,6 +304,7 @@ def main(smoke_directory=None):
                         return f"Sent {completed}/{count}. Stopped: {error}"
                     if not ok:
                         return f"Sent {completed}/{count}. File rejected or incomplete."
+                    record(Path(path).name, "Sent")
                     completed += 1
                 return f"Sent {completed} file(s)"
         for button in buttons:

@@ -12,7 +12,7 @@ import javax.net.ssl.SSLSocket
 /** One explicitly approved incoming transfer. Run on a background worker. */
 class ReceiveBridge(private val context: Context) {
     fun receiveBatch(bindHost: String, port: Int, peerBundle: String, fingerprint: ByteArray,
-                count: Int, stopped: () -> Boolean, saved: () -> Unit, approve: (String, Long) -> Boolean,
+                count: Int, stopped: () -> Boolean, saved: (String) -> Unit, approve: (String, Long) -> Boolean,
                 progress: (Long) -> Unit = {}, onListening: (Int) -> Unit = {}): Boolean {
         require(count in 1..100)
         require(port in 0..65535)
@@ -38,10 +38,14 @@ class ReceiveBridge(private val context: Context) {
                     }
                     requireNotNull(next).use { socket ->
                         Security.authenticate(socket, fingerprint, true)
+                        var savedName = ""
                         val result = Transfer.receivePublished(DataInputStream(socket.inputStream),
-                            DataOutputStream(socket.outputStream), approve, progress, downloads::publish)
+                            DataOutputStream(socket.outputStream), approve, progress) { name, write ->
+                                savedName = name
+                                downloads.publish(name, write)
+                            }
                         if (result == null) return false
-                        saved()
+                        saved(savedName)
                     }
                 }
             }

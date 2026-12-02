@@ -15,6 +15,7 @@ import com.journeyapps.barcodescanner.BarcodeEncoder
 import com.google.zxing.integration.android.IntentIntegrator
 
 class MainActivity : Activity() {
+    private val history by lazy { TransferHistory(this) }
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
     private lateinit var host: EditText
@@ -109,6 +110,12 @@ class MainActivity : Activity() {
                 status.text = "Stopping after the current file…"
             }
         }
+        button("Recent transfers") {
+            val entries = history.recent()
+            AlertDialog.Builder(this).setTitle("Recent transfers")
+                .setItems(entries.ifEmpty { listOf("No completed transfers yet.") }.toTypedArray(), null)
+                .setPositiveButton("Close", null).show()
+        }
         layout.addView(status)
         setContentView(ScrollView(this).apply { addView(layout) })
     }
@@ -189,6 +196,7 @@ class MainActivity : Activity() {
             try {
                 if (receive) {
                     ReceiveBridge(this).receiveBatch("0.0.0.0", p, peer, fp, count, { stopBatch }, {
+                        history.record(it, "Received")
                         completed++
                         val message = "Saved $completed/$count to Downloads/ZShare"
                         runOnUiThread { status.text = message }
@@ -204,6 +212,7 @@ class MainActivity : Activity() {
                         } ?: "file.bin"
                         if (!bridge.send(source, name, Endpoint(endpoint, endpoint, p), peer, fp, progress))
                             return@runJob "Sent $completed/$count. File rejected or incomplete."
+                        history.record(name, "Sent")
                         completed++
                     }
                     "Sent $completed/$count"

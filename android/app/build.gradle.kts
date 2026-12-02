@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = "org.zshare.app"
     compileSdk = 35
+    sourceSets["main"].res.srcDir("../../shared/res")
     defaultConfig {
         applicationId = "org.zshare.app"
         testInstrumentationRunner = "org.zshare.app.TransferInstrumentation"
