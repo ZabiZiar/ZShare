@@ -26,6 +26,12 @@ object Transfer {
 
     fun sendSource(input: DataInputStream, output: DataOutputStream, name: String,
                    length: Long, open: () -> InputStream, progress: (Long) -> Unit = {}): Boolean {
+        return sendPrepared(input, output, prepare(name, length, open), progress)
+    }
+
+    internal data class Prepared(val name: String, val length: Long, val open: () -> InputStream, val hash: String)
+
+    internal fun prepare(name: String, length: Long, open: () -> InputStream): Prepared {
         require(length >= 0)
         safeName(name)
         val digest = MessageDigest.getInstance("SHA-256")
@@ -35,6 +41,7 @@ object Transfer {
             while (true) {
                 val n = source.read(buffer)
                 if (n < 0) break
+                if (n == 0) throw IOException("No stream progress")
                 require(n.toLong() <= length - total) { "Source length changed" }
                 total += n
                 digest.update(buffer, 0, n)
@@ -42,6 +49,12 @@ object Transfer {
             require(total == length) { "Source length changed" }
         }
         val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        return Prepared(name, length, open, hash)
+    }
+
+    internal fun sendPrepared(input: DataInputStream, output: DataOutputStream, prepared: Prepared,
+                              progress: (Long) -> Unit): Boolean {
+        val (name, length, open, hash) = prepared
         val id = UUID.randomUUID().toString()
         Framing.writeFrame(output, JSONObject().put("type","offer").put("id",id)
             .put("name",safeName(name)).put("length",length.toString()).put("sha256",hash).toString())
@@ -54,6 +67,29 @@ object Transfer {
 
     fun receive(input: DataInputStream, output: DataOutputStream, directory: File,
                 approve: (String, Long) -> Boolean, progress: (Long) -> Unit = {}): File? {
+        require(directory.isDirectory)
+        return receivePublished(input, output, { name, length ->
+            !File(directory, name).exists() && directory.usableSpace >= length && approve(name, length)
+        }, progress) { name, write ->
+            val target = File(directory, name)
+            val temp = File.createTempFile(".zshare-", ".part", directory)
+            try {
+                FileOutputStream(temp).use {
+                    write(it)
+                    it.fd.sync()
+                }
+                Files.createLink(target.toPath(), temp.toPath())
+                target
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
+    /** Publish must call write once and expose the result only after it returns. */
+    fun <T : Any> receivePublished(input: DataInputStream, output: DataOutputStream,
+                approve: (String, Long) -> Boolean, progress: (Long) -> Unit,
+                publish: (String, (OutputStream) -> Unit) -> T): T? {
         val offer = read(input)
         require(offer.getString("type") == "offer")
         val id = UUID.fromString(offer.getString("id")).toString()
@@ -63,29 +99,19 @@ object Transfer {
         val length = raw.toLong()
         val hash = offer.getString("sha256")
         require(hash.matches(Regex("[0-9a-f]{64}")))
-        require(directory.isDirectory)
-        val target = File(directory, name)
-        if (target.exists() || directory.usableSpace < length || !approve(name, length)) {
+        if (!approve(name, length)) {
             reply(output, "reject", id)
             return null
         }
-        val temp = File.createTempFile(".zshare-", ".part", directory)
-        try {
+        val result = publish(name) { sink ->
             reply(output, "accept", id)
-            val actual = FileOutputStream(temp).use {
-                val result = Framing.stream(input, it, length, progress)
-                it.fd.sync()
-                result
-            }
+            val actual = Framing.stream(input, sink, length, progress)
             if (actual != hash) {
                 reply(output, "error", id)
                 throw IOException("Integrity mismatch")
             }
-            Files.createLink(target.toPath(), temp.toPath())
-            reply(output, "complete", id)
-            return target
-        } finally {
-            temp.delete()
         }
+        reply(output, "complete", id)
+        return result
     }
 }

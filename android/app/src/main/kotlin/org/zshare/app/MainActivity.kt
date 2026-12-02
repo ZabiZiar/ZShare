@@ -8,7 +8,7 @@ import android.net.Uri
 import android.widget.*
 import android.provider.OpenableColumns
 import java.util.concurrent.Executors
-import java.util.concurrent.FutureTask
+import android.os.SystemClock
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -83,10 +83,16 @@ class MainActivity : Activity() {
             return
         }
         runJob {
-            val progress: (Long) -> Unit = { bytes -> runOnUiThread { status.text = "Transferred: ${bytes / 1024} KiB" } }
+            var lastUpdate = 0L
+            val progress: (Long) -> Unit = { bytes ->
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastUpdate >= 200) {
+                    lastUpdate = now
+                    runOnUiThread { status.text = "Transferred: ${bytes / 1024} KiB" }
+                }
+            }
             if (receive) {
                 val file = ReceiveBridge(this).receive("0.0.0.0", p, peer, fp, { name, size ->
-                    val decision = FutureTask<Boolean> { false }
                     val answer = java.util.concurrent.CompletableFuture<Boolean>()
                     runOnUiThread {
                         if (isFinishing || isDestroyed) answer.complete(false)
@@ -99,7 +105,6 @@ class MainActivity : Activity() {
                     runCatching { answer.get(20, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(false)
                 }, progress)
                 if (file == null) "Rejected" else {
-                    DownloadPublisher(this).publish(file)
                     "Saved to Downloads/ZShare"
                 }
             } else {

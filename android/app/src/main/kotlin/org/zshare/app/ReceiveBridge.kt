@@ -1,8 +1,11 @@
 package org.zshare.app
 
 import android.content.Context
-import org.zshare.core.Session
-import java.io.File
+import android.net.Uri
+import org.zshare.core.Security
+import org.zshare.core.Transfer
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
@@ -11,11 +14,10 @@ import javax.net.ssl.SSLSocket
 class ReceiveBridge(private val context: Context) {
     fun receive(bindHost: String, port: Int, peerBundle: String, fingerprint: ByteArray,
                 approve: (String, Long) -> Boolean,
-                progress: (Long) -> Unit = {}): File? {
+                progress: (Long) -> Unit = {}): Uri? {
         require(port in 1..65535)
         val tls = TransferBridge(context).tls(peerBundle, fingerprint)
-        val directory = File(context.filesDir, "received")
-        check(directory.isDirectory || directory.mkdirs())
+        val downloads = DownloadPublisher(context)
         (tls.serverSocketFactory.createServerSocket() as SSLServerSocket).use { listener ->
             listener.enabledProtocols = arrayOf("TLSv1.3")
             listener.needClientAuth = true
@@ -23,7 +25,9 @@ class ReceiveBridge(private val context: Context) {
             listener.bind(InetSocketAddress(bindHost, port))
             val socket = listener.accept() as SSLSocket
             socket.use {
-                return Session.receive(it, fingerprint, directory, approve, progress)
+                Security.authenticate(it, fingerprint, true)
+                return Transfer.receivePublished(DataInputStream(it.inputStream), DataOutputStream(it.outputStream),
+                    approve, progress, downloads::publish)
             }
         }
     }

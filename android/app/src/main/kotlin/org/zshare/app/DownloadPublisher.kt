@@ -4,18 +4,15 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
-import java.io.File
+import java.io.OutputStream
 import java.io.IOException
 
-/** Export a completed private file, never an in-progress transfer. */
+/** MediaStore keeps the row pending until the verified stream closes. */
 class DownloadPublisher(private val context: Context) {
-    fun publish(file: File): Uri {
-        val root = File(context.filesDir, "received").canonicalFile
-        val source = file.canonicalFile
-        require(source.parentFile == root && source.isFile && !source.name.startsWith(".zshare-"))
+    fun publish(name: String, write: (OutputStream) -> Unit): Uri {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, source.name)
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
             put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
             put(MediaStore.Downloads.RELATIVE_PATH, "Download/ZShare")
             put(MediaStore.Downloads.IS_PENDING, 1)
@@ -24,7 +21,7 @@ class DownloadPublisher(private val context: Context) {
             ?: throw IOException("Cannot create download")
         try {
             val output = resolver.openOutputStream(uri) ?: throw IOException("Cannot open download")
-            output.use { sink -> source.inputStream().use { it.copyTo(sink, 256 * 1024) } }
+            output.use(write)
             val ready = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
             check(resolver.update(uri, ready, null, null) == 1)
             return uri

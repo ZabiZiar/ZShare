@@ -1,4 +1,5 @@
 """Single-file ZTP transfer over an already authenticated TLS connection."""
+from contextlib import contextmanager
 import hashlib
 import hmac
 import os
@@ -17,27 +18,44 @@ def safe_name(name):
         raise ValueError("Reserved filename")
     return name
 
-def send_file(stream, path, progress=None):
+@contextmanager
+def prepare_file(path):
     path = Path(path)
     name = safe_name(path.name)
     with path.open("rb") as source:
         length = os.fstat(source.fileno()).st_size
         validate_length(length)
         digest = hashlib.sha256()
-        while chunk := source.read(BUFFER):
+        remaining = length
+        while remaining:
+            chunk = source.read(min(BUFFER, remaining))
+            if not chunk:
+                raise EOFError("Source truncated during preparation")
             digest.update(chunk)
-        expected = digest.hexdigest()
+            remaining -= len(chunk)
+        if source.read(1):
+            raise ValueError("Source grew during preparation")
         source.seek(0)
-        transfer_id = str(uuid.uuid4())
-        send_frame(stream, {"type":"offer", "id":transfer_id, "name":name,
-                            "length":str(length), "sha256":expected})
-        response = receive_frame(stream)
-        if response.get("type") != "accept" or response.get("id") != transfer_id:
-            return False
-        actual = send_payload(stream, source, length, progress)
-        response = receive_frame(stream)
-        return (hmac.compare_digest(actual, expected) and
-                response.get("type") == "complete" and response.get("id") == transfer_id)
+        yield source, name, length, digest.hexdigest()
+
+
+def send_file(stream, path, progress=None):
+    with prepare_file(path) as prepared:
+        return send_prepared(stream, prepared, progress)
+
+
+def send_prepared(stream, prepared, progress=None):
+    source, name, length, expected = prepared
+    transfer_id = str(uuid.uuid4())
+    send_frame(stream, {"type":"offer", "id":transfer_id, "name":name,
+                        "length":str(length), "sha256":expected})
+    response = receive_frame(stream)
+    if response.get("type") != "accept" or response.get("id") != transfer_id:
+        return False
+    actual = send_payload(stream, source, length, progress)
+    response = receive_frame(stream)
+    return (hmac.compare_digest(actual, expected) and
+            response.get("type") == "complete" and response.get("id") == transfer_id)
 
 def receive_file(stream, directory, approve, progress=None):
     offer = receive_frame(stream)
