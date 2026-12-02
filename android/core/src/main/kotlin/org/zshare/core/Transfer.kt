@@ -21,23 +21,33 @@ object Transfer {
     // Caller must establish authenticated TLS before invoking either method.
     fun send(input: DataInputStream, output: DataOutputStream, file: File,
              progress: (Long) -> Unit = {}): Boolean {
-        val length = file.length()
+        return sendSource(input, output, file.name, file.length(), { file.inputStream() }, progress)
+    }
+
+    fun sendSource(input: DataInputStream, output: DataOutputStream, name: String,
+                   length: Long, open: () -> InputStream, progress: (Long) -> Unit = {}): Boolean {
+        require(length >= 0)
+        safeName(name)
         val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { source ->
+        open().use { source ->
             val buffer = ByteArray(Framing.BUFFER)
+            var total = 0L
             while (true) {
                 val n = source.read(buffer)
                 if (n < 0) break
+                require(n.toLong() <= length - total) { "Source length changed" }
+                total += n
                 digest.update(buffer, 0, n)
             }
+            require(total == length) { "Source length changed" }
         }
         val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
         val id = UUID.randomUUID().toString()
         Framing.writeFrame(output, JSONObject().put("type","offer").put("id",id)
-            .put("name",safeName(file.name)).put("length",length.toString()).put("sha256",hash).toString())
+            .put("name",safeName(name)).put("length",length.toString()).put("sha256",hash).toString())
         val answer = read(input)
         if (answer.optString("type") != "accept" || answer.optString("id") != id) return false
-        val actual = file.inputStream().use { Framing.stream(it, output, length, progress) }
+        val actual = open().use { Framing.stream(it, output, length, progress) }
         val result = read(input)
         return actual == hash && result.optString("type") == "complete" && result.optString("id") == id
     }
