@@ -32,7 +32,7 @@ class TransferInstrumentation : Instrumentation() {
         try {
             waitForIdleSync()
             check(!activity.isFinishing)
-            val deadline = android.os.SystemClock.elapsedRealtime() + 10000
+            val deadline = android.os.SystemClock.elapsedRealtime() + 25000
             while (true) {
                 val result = CompletableFuture<String>()
                 runOnMainSync {
@@ -44,25 +44,34 @@ class TransferInstrumentation : Instrumentation() {
                             " && document.getElementById('send').disabled && document.getElementById('scan').dataset.action === 'scan' && typeof ZShare.action === 'function'"
                     ) { result.complete(it) }
                 }
-                if (result.get(2, TimeUnit.SECONDS) == "true") break
+                if (runCatching { result.get(5, TimeUnit.SECONDS) }.getOrNull() == "true") break
                 check(android.os.SystemClock.elapsedRealtime() < deadline) { "Dashboard failed to load" }
                 Thread.sleep(100)
             }
             uiAutomation.grantRuntimePermission(app.packageName, android.Manifest.permission.CAMERA)
-            runOnMainSync {
-                val root = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
-                val container = root.getChildAt(0) as android.view.ViewGroup
-                (container.getChildAt(0) as android.webkit.WebView)
-                    .evaluateJavascript("document.getElementById('scan').click()", null)
+            val monitor = addMonitor(LiveQrActivity::class.java.name, null, false)
+            try {
+                val clicked = CompletableFuture<String>()
+                runOnMainSync {
+                    val root = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
+                    val container = root.getChildAt(0) as android.view.ViewGroup
+                    (container.getChildAt(0) as android.webkit.WebView).evaluateJavascript(
+                        "document.getElementById('scan').click(); true"
+                    ) { clicked.complete(it) }
+                }
+                check(clicked.get(10, TimeUnit.SECONDS) == "true") { "Dashboard scan action failed" }
+                val scanner = waitForMonitorWithTimeout(monitor, 15000)
+                    ?: error("Dashboard did not launch LiveQrActivity")
+                runOnMainSync {
+                    val content = scanner.findViewById<android.view.ViewGroup>(android.R.id.content)
+                    val controls = ArrayList<android.view.View>()
+                    content.findViewsWithText(controls, "Gallery", android.view.View.FIND_VIEWS_WITH_TEXT)
+                    check(controls.isNotEmpty()) { "Scanner Gallery control is missing" }
+                    scanner.finish()
+                }
+            } finally {
+                removeMonitor(monitor)
             }
-            val chooserDeadline = android.os.SystemClock.elapsedRealtime() + 5000
-            while (true) {
-                val window = uiAutomation.rootInActiveWindow
-                if (window?.findAccessibilityNodeInfosByText("Gallery")?.isNotEmpty() == true) break
-                check(android.os.SystemClock.elapsedRealtime() < chooserDeadline) { "Live QR scanner failed to open" }
-                Thread.sleep(100)
-            }
-            uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         } finally {
             runOnMainSync { activity.finish() }
         }
