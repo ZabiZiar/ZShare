@@ -49,7 +49,7 @@ class PythonInteropTest {
                     peer.outputStream.bufferedWriter().use { it.appendLine(listener.localPort.toString()) }
                     val source = File(temp, "source").apply { mkdir() }.resolve("ازموینه.bin")
                     source.writeBytes(ByteArray(Framing.BUFFER * 3 + 17) { it.toByte() })
-                    assertTrue(Session.send("127.0.0.1", port, tls, pin, source))
+                    assertTrue(Session.send("127.0.0.1", port, tls, pin, source, networkSockets = javax.net.SocketFactory.getDefault()))
                     val destination = File(temp, "received").apply { mkdir() }
                     val received = Session.receive(listener.accept() as SSLSocket, pin, destination,
                         { name, size -> name == source.name && size == source.length() })

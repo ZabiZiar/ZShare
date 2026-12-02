@@ -15,7 +15,10 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
-data class DirectPeer(val host: String, val bundle: String, val fingerprint: ByteArray)
+data class DirectPeer(
+    val host: String, val bundle: String, val fingerprint: ByteArray,
+    val wifi: PcWifiLink? = null, val route: PcWifiLink.Route? = null
+)
 
 class DirectPairing : Closeable {
     val token = ByteArray(24).also { SecureRandom().nextBytes(it) }

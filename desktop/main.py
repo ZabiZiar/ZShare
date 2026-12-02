@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPush
 from ztp.direct_link import DirectLink, remove_profile
 from ztp.qr_camera import scan_camera
 from ztp.lan_pairing import LanPairing
+from ztp.windows_hotspot import WindowsHotspot
 from ztp.discovery import find_direct_receiver
 from ztp.qr_image import render_bundle, read_bundle, render_pc_qr
 from ztp.progress import Progress
@@ -30,6 +31,7 @@ class Job(QThread):
     progress = Signal(str)
     result = Signal(str)
     paired = Signal(object)
+    qr_ready = Signal(str)
     def __init__(self, action):
         super().__init__()
         self.action = action
@@ -129,6 +131,7 @@ def main(smoke_directory=None):
     status.setObjectName("status")
     layout.addWidget(status)
     direct_profile = None
+    active_hotspot = None
     paired = None
     job = None
     transfer_buttons = []
@@ -140,9 +143,11 @@ def main(smoke_directory=None):
         badge.setText("Connected" if connected else ("Connecting" if working else "Disconnected"))
         headline.setText("Phone connected" if connected else "Connect to your phone")
         hint.setText("Send or receive files over Direct Link." if connected else
-                     "Open Connect to PC on your phone, then scan its QR.")
+                     "Show a QR here, then scan it from ZShare on your phone.")
         pc_qr.setVisible(not connected)
         pc_qr.setEnabled(not working)
+        lan_qr.setVisible(sys.platform == "win32" and not connected)
+        lan_qr.setEnabled(not working)
         if direct:
             direct.setVisible(not connected)
             direct.setEnabled(not working)
@@ -152,11 +157,14 @@ def main(smoke_directory=None):
 
 
     def save_connection(connection):
-        nonlocal direct_profile, paired
-        new_profile, bundle, pin, address, local_address = connection
+        nonlocal direct_profile, active_hotspot, paired
+        new_profile, hotspot, bundle, pin, address, local_address = connection
         if direct_profile:
             remove_profile(direct_profile)
+        if active_hotspot:
+            active_hotspot.close()
         direct_profile = new_profile
+        active_hotspot = hotspot
         paired = bundle, pin, address, local_address
 
     def join_direct():
@@ -181,7 +189,7 @@ def main(smoke_directory=None):
             except Exception:
                 remove_profile(profile)
                 raise
-            job.paired.emit((profile, link.bundle, link.pin, address, local_address))
+            job.paired.emit((profile, None, link.bundle, link.pin, address, local_address))
             return "Connected to your phone"
 
         sync_controls(working=True)
@@ -199,60 +207,76 @@ def main(smoke_directory=None):
         direct.setObjectName("primary")
         hero_layout.addWidget(direct, alignment=Qt.AlignmentFlag.AlignLeft)
 
-    def show_pc_qr():
+    def show_pc_qr(use_hotspot):
         nonlocal job
         if job is not None and job.isRunning():
-            return
-        try:
-            server = LanPairing(cert, key, local_bundle)
-        except (OSError, ValueError) as error:
-            status.setText(f"Could not show QR: {error}")
             return
         cancel = Event()
         dialog = QDialog(window)
         dialog.setWindowTitle("ZShare PC connection QR")
         dialog.setMaximumWidth(390)
         box = QVBoxLayout(dialog)
-        instructions = QLabel("On your phone, open ZShare and tap Scan PC QR. Use the same Wi-Fi on both devices.")
+        instructions = QLabel("Starting the PC hotspot…" if use_hotspot else
+                              "On your phone, open ZShare and tap Scan PC QR. Use the same Wi-Fi on both devices.")
         instructions.setWordWrap(True)
         box.addWidget(instructions)
         qr = QLabel()
         qr.setAccessibleName("ZShare PC connection QR")
-        code = QPixmap()
-        screen = window.screen()
-        available = screen.availableGeometry()
-        target = min(290, max(150, min(available.width(), available.height()) - 180))
-        density = screen.devicePixelRatio()
-        try:
-            if not code.loadFromData(render_pc_qr(server.payload, int(target * density)), "PNG"):
-                raise ValueError("Could not render the connection QR.")
-        except Exception as error:
-            server.close()
-            dialog.deleteLater()
-            status.setText(f"Could not show QR: {error}")
-            return
-        code.setDevicePixelRatio(density)
-        qr.setPixmap(code)
         qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
         box.addWidget(qr)
+
+        def display_qr(payload):
+            if cancel.is_set():
+                return
+            code = QPixmap()
+            screen = window.screen()
+            available = screen.availableGeometry()
+            target = min(290, max(150, min(available.width(), available.height()) - 180))
+            density = screen.devicePixelRatio()
+            if not code.loadFromData(render_pc_qr(payload, int(target * density)), "PNG"):
+                cancel.set()
+                return
+            code.setDevicePixelRatio(density)
+            qr.setPixmap(code)
+            if use_hotspot:
+                instructions.setText("Open Scan PC QR on your phone and approve the connection when Android asks.")
+            dialog.adjustSize()
+
         button = QPushButton("Cancel")
         button.clicked.connect(dialog.reject)
         box.addWidget(button)
         dialog.finished.connect(lambda _: cancel.set())
 
         def listen(report):
+            hotspot = None
             try:
-                peer = server.await_peer(cancel)
+                if use_hotspot:
+                    try:
+                        hotspot = WindowsHotspot(root / "ZShare.Hotspot.exe")
+                    except (OSError, ValueError) as error:
+                        return f"{error} Try Scan phone QR or Use existing Wi-Fi."
+                if cancel.is_set():
+                    return "QR closed."
+                server = LanPairing(cert, key, local_bundle,
+                                    credentials=hotspot.credentials if hotspot else None)
+                try:
+                    job.qr_ready.emit(server.payload)
+                    peer = server.await_peer(cancel)
+                finally:
+                    server.close()
                 if peer is None:
                     return "QR closed." if cancel.is_set() else "QR expired. Open a new QR to connect."
-                job.paired.emit((None, *peer))
+                job.paired.emit((None, hotspot, *peer))
+                hotspot = None
                 return "Connected to your phone"
             finally:
-                server.close()
+                if hotspot:
+                    hotspot.close()
 
         sync_controls(working=True)
         status.setText("Waiting for your phone to scan…")
         job = Job(listen)
+        job.qr_ready.connect(display_qr)
         job.paired.connect(save_connection)
         job.result.connect(status.setText)
         job.finished.connect(dialog.accept)
@@ -262,12 +286,22 @@ def main(smoke_directory=None):
         dialog.open()
 
     pc_qr = QPushButton("Show connection QR")
-    pc_qr.clicked.connect(show_pc_qr)
+    pc_qr.clicked.connect(lambda: show_pc_qr(sys.platform == "win32"))
     hero_layout.addWidget(pc_qr, alignment=Qt.AlignmentFlag.AlignLeft)
 
+    lan_qr = QPushButton("Use existing Wi-Fi")
+    lan_qr.clicked.connect(lambda: show_pc_qr(False))
+    if sys.platform == "win32":
+        hero_layout.addWidget(lan_qr, alignment=Qt.AlignmentFlag.AlignLeft)
+    else:
+        lan_qr.hide()
+
     def disconnect():
-        nonlocal paired, direct_profile
+        nonlocal paired, direct_profile, active_hotspot
         paired = None
+        if active_hotspot:
+            active_hotspot.close()
+            active_hotspot = None
         if direct_profile:
             remove_profile(direct_profile)
             direct_profile = None
@@ -417,7 +451,8 @@ def main(smoke_directory=None):
                         return f"Stopped. Sent {completed}/{count}."
                     report(f"Preparing {Path(path).name} ({completed + 1}/{count})…")
                     try:
-                        ok = send_to(endpoint, ctx, endpoint[0], expected, path, progress, on_prepared=begin, more=count - completed - 1)
+                        ok = send_to(endpoint, ctx, endpoint[0], expected, path, progress, on_prepared=begin,
+                                     more=count - completed - 1, source_address=(local_address, 0))
                     except (OSError, EOFError, ValueError) as error:
                         return f"Sent {completed}/{count}. Stopped: {error}"
                     if not ok:
@@ -456,6 +491,10 @@ def main(smoke_directory=None):
         pc_payload = "zshare:pc:v1:" + local_bundle
         if read_bundle(BytesIO(render_pc_qr(pc_payload, 290))) != pc_payload:
             raise RuntimeError("Compact PC QR check failed")
+        if sys.platform == "win32":
+            import subprocess
+            subprocess.run([str(root / "ZShare.Hotspot.exe"), "--smoke-test"],
+                           check=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
         QTimer.singleShot(100, app.quit)
     result = app.exec()
     if job is not None:

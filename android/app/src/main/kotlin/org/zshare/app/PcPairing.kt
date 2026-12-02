@@ -14,29 +14,53 @@ import java.security.MessageDigest
 import javax.net.ssl.SSLSocket
 
 object PcPairing {
-    private const val PREFIX = "zshare:pc:v1:"
+    private const val LAN_PREFIX = "zshare:pc:v1:"
+    private const val DIRECT_PREFIX = "zshare:pc:v2:"
 
-    fun isPcCode(payload: String) = payload.startsWith(PREFIX) && payload.length <= 8000
+    fun isDirectCode(payload: String) = payload.startsWith(DIRECT_PREFIX)
+    fun isPcCode(payload: String) = payload.length <= 8000 &&
+        (isDirectCode(payload) || payload.startsWith(LAN_PREFIX))
 
     fun connect(context: Context, payload: String): DirectPeer {
         require(isPcCode(payload)) { "Scan the QR shown in ZShare on your PC." }
-        val data = JSONObject(payload.removePrefix(PREFIX))
+        val direct = isDirectCode(payload)
+        val data = JSONObject(payload.removePrefix(if (direct) DIRECT_PREFIX else LAN_PREFIX))
         val bundle = data.getString("bundle")
         val pin = PairingBundle.fingerprint(bundle)
         val hosts = data.getJSONArray("hosts")
-        require(hosts.length() in 1..12)
+        require(hosts.length() in (if (direct) 0 else 1)..12)
         val port = data.getInt("port")
         require(port in 1..65535)
         val token = data.getString("token")
         require(token.matches(Regex("[0-9a-f]{48}")))
+        val wifi = if (direct) data.getJSONObject("wifi") else null
+        val advertised = (0 until hosts.length()).map { hosts.getString(it) }
         val tls = TransferBridge(context).tls(bundle, pin)
-        for (index in 0 until hosts.length()) {
-            val host = hosts.getString(index)
+        val (link, route) = if (wifi != null) {
+            val ssid = wifi.getString("ssid")
+            val passphrase = wifi.getString("passphrase")
+            require(ssid.matches(Regex("DIRECT-ZShare-[A-F0-9]{6}"))) { "Invalid ZShare hotspot name." }
+            require(passphrase.matches(Regex("[A-F0-9]{24}"))) { "Invalid ZShare hotspot password." }
+            PcWifiLink.join(context, ssid, passphrase)
+        } else null to null
+        try {
+            val addresses = if (route == null) advertised else
+                (route.gateways + "192.168.137.1" + advertised).distinct()
+            return exchange(addresses, bundle, pin, port, token, tls, route).copy(wifi = link)
+        } catch (error: Throwable) {
+            link?.close()
+            throw error
+        }
+    }
+
+    private fun exchange(addresses: List<String>, bundle: String, pin: ByteArray, port: Int, token: String,
+                         tls: javax.net.ssl.SSLContext, route: PcWifiLink.Route?): DirectPeer {
+        for (host in addresses) {
             require(host.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}")))
             val address = InetAddress.getByName(host)
             if (address !is Inet4Address || !address.isSiteLocalAddress) continue
             try {
-                Socket().use { raw ->
+                (route?.network?.socketFactory?.createSocket() ?: Socket()).use { raw ->
                     raw.connect(InetSocketAddress(address, port), 1000)
                     raw.soTimeout = 3000
                     (tls.socketFactory.createSocket(raw, host, port, true) as SSLSocket).use { socket ->
@@ -49,13 +73,15 @@ object PcPairing {
                         Framing.writeFrame(DataOutputStream(socket.outputStream), request.toString())
                         val reply = JSONObject(Framing.readFrame(DataInputStream(socket.inputStream)))
                         require(reply.getString("type") == "paired") { "PC declined pairing. Open a new QR." }
-                        return DirectPeer(host, bundle, pin)
+                        return DirectPeer(host, bundle, pin, route = route)
                     }
                 }
             } catch (_: IOException) {
                 // Try the other local interfaces advertised in the QR.
             }
         }
-        throw IOException("Could not reach the PC. Keep its QR open and check both devices are on the same Wi-Fi.")
+        throw IOException(if (route != null)
+            "Joined the PC hotspot, but Windows did not answer. Keep its QR open and check the Windows network access prompt."
+        else "Could not reach the PC on this network. Use Show connection QR on Windows for a direct hotspot.")
     }
 }

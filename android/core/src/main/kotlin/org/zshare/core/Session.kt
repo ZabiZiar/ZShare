@@ -1,23 +1,35 @@
 package org.zshare.core
 import java.io.*
 import java.net.InetSocketAddress
+import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
 object Session {
     fun send(host: String, port: Int, context: SSLContext, fingerprint: ByteArray,
-             file: File, progress: (Long) -> Unit = {}, more: Int = 0): Boolean {
-        return sendSource(host, port, context, fingerprint, file.name, file.length(), { file.inputStream() }, progress, more)
+             file: File, progress: (Long) -> Unit = {}, more: Int = 0, networkSockets: SocketFactory? = null): Boolean {
+        return sendSource(host, port, context, fingerprint, file.name, file.length(), { file.inputStream() }, progress, more, networkSockets)
     }
     fun sendSource(host: String, port: Int, context: SSLContext, fingerprint: ByteArray,
                    name: String, length: Long, open: () -> InputStream,
-                   progress: (Long) -> Unit = {}, more: Int = 0): Boolean {
+                   progress: (Long) -> Unit = {}, more: Int = 0, networkSockets: SocketFactory? = null): Boolean {
         val prepared = Transfer.prepare(name, length, open)
-        (context.socketFactory.createSocket() as SSLSocket).use { socket ->
-            socket.connect(InetSocketAddress(host, port), 10000)
+        fun sendPrepared(socket: SSLSocket): Boolean {
             Security.authenticate(socket, fingerprint, false)
             return Transfer.sendPrepared(DataInputStream(socket.inputStream),
                 DataOutputStream(socket.outputStream), prepared, progress, more)
+        }
+        if (networkSockets == null) {
+            (context.socketFactory.createSocket() as SSLSocket).use { socket ->
+                socket.connect(InetSocketAddress(host, port), 10000)
+                return sendPrepared(socket)
+            }
+        }
+        networkSockets.createSocket().use { raw ->
+            raw.connect(InetSocketAddress(host, port), 10000)
+            (context.socketFactory.createSocket(raw, host, port, true) as SSLSocket).use { socket ->
+                return sendPrepared(socket)
+            }
         }
     }
     fun receive(socket: SSLSocket, fingerprint: ByteArray, directory: File,

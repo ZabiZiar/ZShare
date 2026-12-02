@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private var connectionDialog: AlertDialog? = null
     private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
     private var startingHotspot = false
+    private var pendingPcQr: String? = null
     private companion object {
         const val SCAN_PC_QR = 31
     }
@@ -103,6 +104,7 @@ class MainActivity : Activity() {
                     "disconnect" -> {
                         hotspot?.close()
                         hotspot = null
+                        paired?.wifi?.close()
                         paired = null
                         updateDashboard("Disconnected")
                     }
@@ -234,6 +236,12 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>,
                                             grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 22) {
+            val payload = pendingPcQr
+            pendingPcQr = null
+            if (payload != null && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) connectPcQr(payload)
+            else updateDashboard("Wi-Fi permission is needed to join the PC hotspot.")
+        }
         if (requestCode == 21) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startDirectLink()
             else updateDashboard("Wi-Fi permission is required for Direct Link.")
@@ -273,7 +281,7 @@ class MainActivity : Activity() {
             }
             try {
                 if (receive) {
-                    ReceiveBridge(this).receiveBatch("0.0.0.0", p, peer, fp, { stopBatch }, {
+                    ReceiveBridge(this).receiveBatch(device.route?.localAddress ?: "0.0.0.0", p, peer, fp, { stopBatch }, {
                         history.record(it, "Received")
                         completed++
                         val message = "Saved $completed/$count to Downloads/ZShare"
@@ -288,7 +296,8 @@ class MainActivity : Activity() {
                             null, null, null)?.use {
                             if (it.moveToFirst()) it.getString(0) else null
                         } ?: "file.bin"
-                        if (!bridge.send(source, name, Endpoint(endpoint, endpoint, p), peer, fp, progress, more = count - completed - 1))
+                        if (!bridge.send(source, name, Endpoint(endpoint, endpoint, p), peer, fp, progress, more = count - completed - 1,
+                            network = device.route?.network))
                             return@runJob "Sent $completed/$count. File rejected or incomplete."
                         history.record(name, "Sent")
                         completed++
@@ -330,15 +339,31 @@ class MainActivity : Activity() {
             runOnUiThread { if (!isDestroyed && !isFinishing) { busy = false; transferring = false; updateDashboard(result) } }
         }
     }
+    private fun connectPcQr(payload: String) {
+        if (PcPairing.isDirectCode(payload)) {
+            val required = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
+                           else Manifest.permission.ACCESS_FINE_LOCATION
+            if (checkSelfPermission(required) != PackageManager.PERMISSION_GRANTED) {
+                pendingPcQr = payload
+                requestPermissions(arrayOf(required), 22)
+                return
+            }
+        }
+        runJob {
+            if (PcPairing.isDirectCode(payload)) runOnUiThread { updateDashboard("Approve the PC hotspot connection in Android.") }
+            val peer = PcPairing.connect(this, payload)
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) paired = peer else peer.wifi?.close()
+            }
+            "Connected to PC"
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
         if (requestCode == SCAN_PC_QR) {
             val payload = if (resultCode == RESULT_OK) data?.getStringExtra(LiveQrActivity.EXTRA_QR) else null
-            if (payload != null) runJob {
-                val peer = PcPairing.connect(this, payload)
-                runOnUiThread { if (!isDestroyed && !isFinishing) paired = peer }
-                "Connected to PC"
-            }
+            if (payload != null) connectPcQr(payload)
             return
         }
         if (requestCode == 10 && resultCode == RESULT_OK) {
@@ -359,6 +384,7 @@ class MainActivity : Activity() {
         hotspot = null
         pairing?.close()
         connectionDialog?.dismiss()
+        paired?.wifi?.close()
         worker.shutdownNow()
         dashboardReady = false
         dashboard.removeJavascriptInterface("ZShare")

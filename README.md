@@ -35,4 +35,8 @@ Direct Link needs compatible Android hotspot and Windows WLAN hardware. Windows 
 
 ### Scan the Windows QR
 
-With both devices on the same local Wi-Fi, choose **Show connection QR** on Windows, then **Scan PC QR** on Android. Point the live camera at the QR or use **Gallery** to open a QR image. The QR is valid for two minutes and is used once. This route uses the existing local network and needs no Android hotspot. Both apps must be updated to this revision. If Windows requests network access, allow ZShare on the private network you are using.
+In Windows, choose **Show connection QR** to start ZShare’s temporary Wi-Fi Direct hotspot. On Android tap **Scan PC QR**, scan the code and approve the Android connection prompt. This mode requires neither a router nor an existing shared network. Keep the QR private. It expires after two minutes.
+
+If the Windows adapter cannot host Wi-Fi Direct, **Connect to phone** still scans a phone-hosted Direct Link QR. Choose **Use existing Wi-Fi** if both devices are already on the same local network. If Windows asks whether to allow ZShare on the local network, review and approve the prompt for this connection.
+
+The Windows EXE includes the Wi-Fi Direct helper. When running from source, publish `desktop/hotspot/ZShare.Hotspot.csproj` for Windows x64 and place `ZShare.Hotspot.exe` at the repository root. The CI workflow checks pairing and builds both apps. The Windows and Android radio behavior requires physical hardware.

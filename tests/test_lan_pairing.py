@@ -10,11 +10,30 @@ from unittest.mock import patch
 
 from desktop.ztp.framing import receive_frame, send_frame
 from desktop.ztp.identity import create_identity
-from desktop.ztp.lan_pairing import LanPairing, PREFIX
+from desktop.ztp.lan_pairing import LanPairing, PREFIX, DIRECT_PREFIX
 from desktop.ztp.pairing_bundle import export_bundle
 
 
 class LanPairingTests(unittest.TestCase):
+    def test_direct_qr_does_not_require_existing_lan(self):
+        with tempfile.TemporaryDirectory() as root:
+            pc = Path(root) / "pc"
+            create_identity(pc)
+            cert = pc / "device.pem"
+            credentials = {"ssid": "DIRECT-ZShare-ABC123", "passphrase": "AA" * 12}
+            with patch("socket.getaddrinfo", side_effect=OSError("No LAN")):
+                pairing = LanPairing(cert, pc / "device.key", export_bundle(cert.read_bytes()),
+                                     credentials=credentials)
+            try:
+                self.assertTrue(pairing.payload.startswith(DIRECT_PREFIX))
+                qr = json.loads(pairing.payload.removeprefix(DIRECT_PREFIX))
+                self.assertEqual(qr["hosts"], [])
+                self.assertEqual(qr["wifi"], credentials)
+                self.assertEqual(qr["port"], pairing.listener.getsockname()[1])
+            finally:
+                pairing.close()
+
+
     def test_qr_token_authenticates_peer_over_tls(self):
         with tempfile.TemporaryDirectory() as root, ThreadPoolExecutor(1) as pool:
             pc = Path(root) / "pc"

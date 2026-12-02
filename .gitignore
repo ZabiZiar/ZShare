@@ -10,3 +10,5 @@ local.properties
 *.key
 dist/
 *.part
+desktop/hotspot/bin/
+desktop/hotspot/obj/
