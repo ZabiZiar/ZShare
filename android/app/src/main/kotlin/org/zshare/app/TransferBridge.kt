@@ -27,6 +27,15 @@ class TransferBridge(private val context: Context) {
         require(filename.isNotBlank() && filename.length <= 120)
         require(filename.none { it == '/' || it == '\\' || it.code < 32 })
         require(filename != "." && filename != "..")
+        val size = context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1L
+        } ?: -1L
+        if (size >= 0) {
+            return Session.sendSource(endpoint.host, endpoint.port, tls(peerBundle, fingerprint),
+                fingerprint, filename, size, {
+                    context.contentResolver.openInputStream(uri) ?: throw IOException("Cannot reopen document")
+                }, progress)
+        }
         val folder = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "zshare-").toFile()
         try {
             val file = File(folder, filename)
