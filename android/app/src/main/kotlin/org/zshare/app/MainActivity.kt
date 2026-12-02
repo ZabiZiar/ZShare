@@ -23,7 +23,10 @@ import android.webkit.WebViewClient
 import android.provider.OpenableColumns
 import java.util.concurrent.Executors
 import android.os.SystemClock
-import com.google.zxing.integration.android.IntentIntegrator
+import android.content.ClipData
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import java.io.File
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import android.graphics.Bitmap
@@ -43,10 +46,17 @@ class MainActivity : Activity() {
     private var connectionDialog: AlertDialog? = null
     private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
     private var startingHotspot = false
+    private var qrCapture: File? = null
+
+    private companion object {
+        const val CAPTURE_PC_QR = 31
+        const val OPEN_PC_QR = 32
+    }
 
     @Suppress("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        qrCapture = savedInstanceState?.getString("qrCapture")?.let { File(cacheDir, "qr-capture/$it") }
         window.statusBarColor = 0xff0b0e18.toInt()
         window.navigationBarColor = 0xff0b0e18.toInt()
         window.setDecorFitsSystemWindows(false)
@@ -115,13 +125,47 @@ class MainActivity : Activity() {
     private fun scanPcQr() {
         hotspot?.close()
         hotspot = null
+        AlertDialog.Builder(this).setTitle("Scan the PC QR")
+            .setMessage("Show the connection QR on your PC, then photograph the entire code or choose an existing photo.")
+            .setPositiveButton("Open camera") { _, _ -> capturePcQr() }
+            .setNeutralButton("Choose image") { _, _ -> chooseQrImage() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun capturePcQr() {
         try {
-            IntentIntegrator(this).setDesiredBarcodeFormats(listOf(IntentIntegrator.QR_CODE))
-                .setPrompt("Scan the QR shown in ZShare on your PC")
-                .setBeepEnabled(false).setOrientationLocked(false).initiateScan()
-        } catch (error: RuntimeException) {
-            updateDashboard("Could not open the QR scanner: ${error.message}")
+            val directory = File(cacheDir, "qr-capture")
+            check(directory.isDirectory || directory.mkdirs()) { "Could not prepare camera storage." }
+            qrCapture?.delete()
+            val file = File.createTempFile("pair-", ".jpg", directory)
+            qrCapture = file
+            val uri = FileProvider.getUriForFile(this, "$packageName.qr-camera", file)
+            startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                clipData = ClipData.newRawUri("ZShare QR capture", uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, CAPTURE_PC_QR)
+        } catch (error: Exception) {
+            qrCapture?.delete()
+            qrCapture = null
+            updateDashboard("Could not open the system camera. Use Choose image instead.")
         }
+    }
+
+    private fun chooseQrImage() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "image/*"
+            }, OPEN_PC_QR)
+        } catch (_: android.content.ActivityNotFoundException) {
+            updateDashboard("No image picker is available on this phone.")
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        qrCapture?.let { outState.putString("qrCapture", it.name) }
+        super.onSaveInstanceState(outState)
     }
 
     private fun chooseFiles() {
@@ -336,15 +380,25 @@ class MainActivity : Activity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
-        val scan = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
-        if (scan != null) {
-            val payload = scan.contents ?: return
-            runJob {
-                val peer = PcPairing.connect(this, payload)
-                runOnUiThread {
-                    if (!isDestroyed && !isFinishing) paired = peer
+        if (requestCode == CAPTURE_PC_QR || requestCode == OPEN_PC_QR) {
+            val file = if (requestCode == CAPTURE_PC_QR) qrCapture else null
+            if (requestCode == CAPTURE_PC_QR) qrCapture = null
+            val uri = file?.let { Uri.fromFile(it) } ?: data?.data
+            if (resultCode == RESULT_OK && uri != null && !busy) {
+                runJob {
+                    val payload = try {
+                        QrPhoto.read(contentResolver, uri)
+                    } finally {
+                        file?.delete()
+                    }
+                    val peer = PcPairing.connect(this, payload)
+                    runOnUiThread {
+                        if (!isDestroyed && !isFinishing) paired = peer
+                    }
+                    "Connected to PC"
                 }
-                "Connected to PC"
+            } else {
+                file?.delete()
             }
             return
         }
@@ -367,6 +421,7 @@ class MainActivity : Activity() {
         pairing?.close()
         connectionDialog?.dismiss()
         worker.shutdownNow()
+        if (isFinishing) qrCapture?.delete()
         dashboardReady = false
         dashboard.removeJavascriptInterface("ZShare")
         dashboard.destroy()

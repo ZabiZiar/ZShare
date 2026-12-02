@@ -35,4 +35,4 @@ Direct Link needs compatible Android hotspot and Windows WLAN hardware. Windows 
 
 ### Scan the Windows QR
 
-With both devices on the same local Wi-Fi, choose **Show connection QR** on Windows, then **Scan PC QR** on Android. The QR is valid for two minutes and is used once. This route uses the existing local network and needs no Android hotspot. Both apps must be updated to this revision. If Windows requests network access, allow ZShare on the private network you are using.
+With both devices on the same local Wi-Fi, choose **Show connection QR** on Windows, then **Scan PC QR** on Android. Choose **Open camera**, photograph the code and confirm the photo, or use **Choose image** to open an existing QR photo. The QR is valid for two minutes and is used once. This route uses the existing local network and needs no Android hotspot. Both apps must be updated to this revision. If Windows requests network access, allow ZShare on the private network you are using.

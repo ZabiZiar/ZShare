@@ -48,6 +48,19 @@ class TransferInstrumentation : Instrumentation() {
                 check(android.os.SystemClock.elapsedRealtime() < deadline) { "Dashboard failed to load" }
                 Thread.sleep(100)
             }
+            runOnMainSync {
+                val root = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
+                val container = root.getChildAt(0) as android.view.ViewGroup
+                (container.getChildAt(0) as android.webkit.WebView)
+                    .evaluateJavascript("document.getElementById('scan').click()", null)
+            }
+            val chooserDeadline = android.os.SystemClock.elapsedRealtime() + 5000
+            while (true) {
+                val window = uiAutomation.rootInActiveWindow
+                if (window?.findAccessibilityNodeInfosByText("Choose image")?.isNotEmpty() == true) break
+                check(android.os.SystemClock.elapsedRealtime() < chooserDeadline) { "QR photo chooser failed to open" }
+                Thread.sleep(100)
+            }
         } finally {
             runOnMainSync { activity.finish() }
         }
@@ -80,7 +93,24 @@ class TransferInstrumentation : Instrumentation() {
             val payload = "zshare:pc:v1:" + org.json.JSONObject()
                 .put("bundle", PairingBundle.export()).put("hosts", org.json.JSONArray(hosts))
                 .put("port", pairing.port).put("token", pairing.token)
-            val pc = PcPairing.connect(app, payload)
+            val photo = java.io.File.createTempFile("pc-qr-", ".png", app.cacheDir)
+            val decoded = try {
+                val qr = com.google.zxing.qrcode.QRCodeWriter().encode(payload, com.google.zxing.BarcodeFormat.QR_CODE, 800, 800)
+                val pixels = IntArray(qr.width * qr.height) { index ->
+                    if (qr[index % qr.width, index / qr.width]) 0xff000000.toInt() else -1
+                }
+                val bitmap = android.graphics.Bitmap.createBitmap(pixels, qr.width, qr.height,
+                    android.graphics.Bitmap.Config.ARGB_8888)
+                try {
+                    photo.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+                } finally {
+                    bitmap.recycle()
+                }
+                QrPhoto.read(app.contentResolver, Uri.fromFile(photo)).also { check(it == payload) }
+            } finally {
+                photo.delete()
+            }
+            val pc = PcPairing.connect(app, decoded)
             check(pc.fingerprint.contentEquals(DeviceIdentity.fingerprint()))
             check(listener.get(5, TimeUnit.SECONDS).fingerprint.contentEquals(pc.fingerprint))
         }
