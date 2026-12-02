@@ -1,7 +1,6 @@
 package org.zshare.app
 
 import android.content.Context
-import android.net.Uri
 import org.zshare.core.Security
 import org.zshare.core.Transfer
 import java.io.DataInputStream
@@ -12,23 +11,40 @@ import javax.net.ssl.SSLSocket
 
 /** One explicitly approved incoming transfer. Run on a background worker. */
 class ReceiveBridge(private val context: Context) {
-    fun receive(bindHost: String, port: Int, peerBundle: String, fingerprint: ByteArray,
-                approve: (String, Long) -> Boolean,
-                progress: (Long) -> Unit = {}): Uri? {
+    fun receiveBatch(bindHost: String, port: Int, peerBundle: String, fingerprint: ByteArray,
+                count: Int, stopped: () -> Boolean, saved: () -> Unit, approve: (String, Long) -> Boolean,
+                progress: (Long) -> Unit = {}): Boolean {
+        require(count in 1..100)
         require(port in 1..65535)
         val tls = TransferBridge(context).tls(peerBundle, fingerprint)
         val downloads = DownloadPublisher(context)
         (tls.serverSocketFactory.createServerSocket() as SSLServerSocket).use { listener ->
             listener.enabledProtocols = arrayOf("TLSv1.3")
             listener.needClientAuth = true
-            listener.soTimeout = 120000
+            listener.soTimeout = 500
             listener.bind(InetSocketAddress(bindHost, port))
-            val socket = ReceiverAdvertisement(context, port).use { listener.accept() as SSLSocket }
-            socket.use {
-                Security.authenticate(it, fingerprint, true)
-                return Transfer.receivePublished(DataInputStream(it.inputStream), DataOutputStream(it.outputStream),
-                    approve, progress, downloads::publish)
+            ReceiverAdvertisement(context, port).use {
+                repeat(count) {
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 120000
+                    var next: SSLSocket? = null
+                    while (next == null) {
+                        if (stopped()) return false
+                        try {
+                            next = listener.accept() as SSLSocket
+                        } catch (timeout: java.net.SocketTimeoutException) {
+                            if (android.os.SystemClock.elapsedRealtime() >= deadline) throw timeout
+                        }
+                    }
+                    requireNotNull(next).use { socket ->
+                        Security.authenticate(socket, fingerprint, true)
+                        val result = Transfer.receivePublished(DataInputStream(socket.inputStream),
+                            DataOutputStream(socket.outputStream), approve, progress, downloads::publish)
+                        if (result == null) return false
+                        saved()
+                    }
+                }
             }
         }
+        return true
     }
 }

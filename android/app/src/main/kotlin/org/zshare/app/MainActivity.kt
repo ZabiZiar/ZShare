@@ -21,7 +21,8 @@ class MainActivity : Activity() {
     private lateinit var port: EditText
     private lateinit var bundle: EditText
     private lateinit var fingerprint: EditText
-    private var selected: Uri? = null
+    private var selected = emptyList<Uri>()
+    @Volatile private var stopBatch = false
     private var busy = false
     private var picker: AlertDialog? = null
 
@@ -86,14 +87,28 @@ class MainActivity : Activity() {
                 .setBeepEnabled(false).setBarcodeImageEnabled(false).initiateScan()
         }
         button("Find nearby receiver") { if (!busy) findReceiver() }
-        button("Select file") {
+        button("Select files") {
             if (!busy) startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }, 10)
         }
-        button("Send selected file") { startTransfer(false) }
-        button("Receive one file") { startTransfer(true) }
+        button("Send selected files") { startTransfer(false) }
+        button("Receive files") {
+            if (!busy) {
+                val count = NumberPicker(this).apply { minValue = 1; maxValue = 100 }
+                AlertDialog.Builder(this).setTitle("How many files will you receive?")
+                    .setView(count).setNegativeButton("Cancel", null)
+                    .setPositiveButton("Listen") { _, _ -> startTransfer(true, count.value) }.show()
+            }
+        }
+        button("Stop after current file") {
+            if (busy) {
+                stopBatch = true
+                status.text = "Stopping after the current file…"
+            }
+        }
         layout.addView(status)
         setContentView(ScrollView(this).apply { addView(layout) })
     }
@@ -143,7 +158,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startTransfer(receive: Boolean) {
+    private fun startTransfer(receive: Boolean, receiveCount: Int = 1) {
         if (busy) return
         val endpoint = host.text.toString().trim()
         val p = port.text.toString().toIntOrNull()
@@ -152,46 +167,73 @@ class MainActivity : Activity() {
             val raw = fingerprint.text.toString().trim()
             PairingPayload.parse(if (raw.startsWith("zshare:")) raw else "zshare:pair:v1:" + raw)
         }.getOrNull()
-        val uri = selected
+        val sources = selected
         if (p == null || p !in 1..65535 || fp == null || peer.isBlank() ||
-            (!receive && (endpoint.isBlank() || uri == null))) {
+            (!receive && (endpoint.isBlank() || sources.isEmpty()))) {
             status.text = "Complete peer details and select a file before sending."
             return
         }
+        stopBatch = false
+        val count = if (receive) receiveCount else sources.size
         runJob {
+            var completed = 0
             var lastUpdate = 0L
             val progress: (Long) -> Unit = { bytes ->
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastUpdate >= 200) {
                     lastUpdate = now
-                    runOnUiThread { status.text = "Transferred: ${bytes / 1024} KiB" }
+                    val message = "File ${completed + 1}/$count • ${bytes / 1024} KiB"
+                    runOnUiThread { status.text = message }
                 }
             }
-            if (receive) {
-                val file = ReceiveBridge(this).receive("0.0.0.0", p, peer, fp, { name, size ->
-                    val answer = java.util.concurrent.CompletableFuture<Boolean>()
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed) answer.complete(false)
-                        else AlertDialog.Builder(this).setTitle("Accept incoming file?")
-                            .setMessage("$name ($size bytes)")
-                            .setPositiveButton("Accept") { _, _ -> answer.complete(true) }
-                            .setNegativeButton("Reject") { _, _ -> answer.complete(false) }
-                            .setOnCancelListener { answer.complete(false) }.show()
+            try {
+                if (receive) {
+                    ReceiveBridge(this).receiveBatch("0.0.0.0", p, peer, fp, count, { stopBatch }, {
+                        completed++
+                        val message = "Saved $completed/$count to Downloads/ZShare"
+                        runOnUiThread { status.text = message }
+                    }, ::approveOffer, progress)
+                    "Saved $completed/$count to Downloads/ZShare"
+                } else {
+                    val bridge = TransferBridge(this)
+                    for (source in sources) {
+                        if (stopBatch) return@runJob "Stopped. Sent $completed/$count."
+                        val name = contentResolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME),
+                            null, null, null)?.use {
+                            if (it.moveToFirst()) it.getString(0) else null
+                        } ?: "file.bin"
+                        if (!bridge.send(source, name, Endpoint(endpoint, endpoint, p), peer, fp, progress))
+                            return@runJob "Sent $completed/$count. File rejected or incomplete."
+                        completed++
                     }
-                    runCatching { answer.get(20, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(false)
-                }, progress)
-                if (file == null) "Rejected" else {
-                    "Saved to Downloads/ZShare"
+                    "Sent $completed/$count"
                 }
-            } else {
-                val source = requireNotNull(uri)
-                val name = contentResolver.query(source, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                    if (it.moveToFirst()) it.getString(0) else null
-                } ?: "file.bin"
-                if (TransferBridge(this).send(source, name, Endpoint(endpoint, endpoint, p), peer, fp, progress)) "Transfer complete" else "Rejected or incomplete"
+            } catch (error: Exception) {
+                "Completed $completed/$count. Stopped: ${error.message ?: error.javaClass.simpleName}"
             }
         }
     }
+
+    private fun approveOffer(name: String, size: Long): Boolean {
+        val answer = java.util.concurrent.CompletableFuture<Boolean>()
+        runOnUiThread {
+            if (isFinishing || isDestroyed || answer.isDone) answer.complete(false)
+            else {
+                val dialog = AlertDialog.Builder(this).setTitle("Accept incoming file?")
+                    .setMessage("$name ($size bytes)")
+                    .setPositiveButton("Accept") { _, _ -> answer.complete(true) }
+                    .setNegativeButton("Reject") { _, _ -> answer.complete(false) }
+                    .setOnCancelListener { answer.complete(false) }.show()
+                answer.whenComplete { _, _ -> runOnUiThread { dialog.dismiss() } }
+            }
+        }
+        try {
+            return answer.get(20, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            answer.complete(false)
+        }
+    }
+
     private fun runJob(action: () -> String) {
         if (busy) return
         busy = true
@@ -215,11 +257,19 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode == 10 && resultCode == RESULT_OK) {
-            selected = data?.data
-            status.text = "File selected"
+            val clip = data?.clipData
+            if (clip != null && clip.itemCount > 100) {
+                selected = emptyList()
+                status.text = "Select at most 100 files per batch."
+                return
+            }
+            selected = if (clip == null) listOfNotNull(data?.data)
+                       else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.distinct()
+            status.text = "${selected.size} file(s) selected"
         }
     }
     override fun onDestroy() {
+        stopBatch = true
         picker?.dismiss()
         worker.shutdownNow()
         super.onDestroy()

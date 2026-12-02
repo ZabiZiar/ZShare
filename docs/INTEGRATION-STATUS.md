@@ -1,6 +1,6 @@
 # Integration status
 
-ZShare V7 is a development preview. Desktop and Android support manual certificate pairing and one file per authenticated connection. Both senders prepare the SHA-256 offer before opening TLS. The desktop progress view accumulates payload bytes and reports speed and estimated time remaining.
+ZShare V7 is a development preview. Desktop and Android support manual certificate pairing and one file per authenticated connection. The file picker accepts up to 100 files in one batch. Set the same expected count on the receiver. Each file uses a fresh authenticated connection, and completed files survive rejection or failure later in the batch. Stop after current file ends a batch between files and exits an idle listener. Both senders prepare the SHA-256 offer before opening TLS. The desktop progress view accumulates payload bytes and reports speed and estimated time remaining.
 
 Android writes incoming payloads to a pending Downloads/ZShare entry. It publishes the entry after verifying its digest and sends completion after publication. Earlier versions stored private received copies. This change applies to new transfers.
 

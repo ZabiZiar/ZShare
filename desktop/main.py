@@ -5,10 +5,11 @@ import socket
 import tempfile
 import time
 from pathlib import Path
+from threading import Event
 from PySide6.QtCore import Qt, Signal, QThread, Slot
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPushButton,
-    QFileDialog, QLineEdit, QPlainTextEdit, QMessageBox, QDialog, QListWidget, QListWidgetItem)
+    QFileDialog, QLineEdit, QPlainTextEdit, QMessageBox, QDialog, QInputDialog, QListWidget, QListWidgetItem)
 from ztp.discovery import Discovery, advertise_receiver
 from ztp.qr_image import render_bundle, read_bundle
 from ztp.progress import Progress
@@ -148,6 +149,11 @@ def main():
     discover.clicked.connect(find_receiver)
     layout.addWidget(discover)
     buttons = [discover]
+    stop = QPushButton("Stop after current file")
+    stop.setEnabled(False)
+    layout.addWidget(stop)
+    stopping = Event()
+    stop.clicked.connect(stopping.set)
     job = None
     def start(receiving):
         nonlocal job
@@ -169,13 +175,23 @@ def main():
             selected = QFileDialog.getExistingDirectory(window, "Receive into folder")
             if not selected:
                 return
-            if QMessageBox.question(window, "Receive one file", "Allow one file from this verified peer into the selected folder?") != QMessageBox.StandardButton.Yes:
+            count, approved = QInputDialog.getInt(window, "Receive files",
+                "How many files may this verified peer save in the selected folder?", 1, 1, 100)
+            if not approved:
                 return
         else:
-            selected, _ = QFileDialog.getOpenFileName(window, "Select file")
+            selected, _ = QFileDialog.getOpenFileNames(window, "Select files")
             if not selected:
                 return
+            count = len(selected)
+            if count > 100:
+                status.setText("Select at most 100 files per batch.")
+                return
+
+        stopping.clear()
+
         def action(report):
+            completed = 0
             meter = None
             last_update = 0.0
 
@@ -193,7 +209,7 @@ def main():
                 last_update = now
                 snap = meter.snapshot()
                 eta = f"{snap.eta_seconds:.0f}s" if snap.eta_seconds is not None else "…"
-                report(f"{snap.percent:.1f}%  •  {snap.transferred:,} bytes  •  "
+                report(f"File {completed + 1}/{count}  •  {snap.percent:.1f}%  •  {snap.transferred:,} bytes  •  "
                        f"{snap.bytes_per_second / 1048576:.1f} MiB/s  •  ETA {eta}")
 
             with tempfile.TemporaryDirectory() as temp:
@@ -204,18 +220,47 @@ def main():
                     with socket.socket() as listener:
                         listener.bind(("0.0.0.0", p))
                         listener.listen(1)
-                        listener.settimeout(120)
+                        listener.settimeout(0.5)
                         with advertise_receiver(p, report):
-                            conn, _ = listener.accept()
-                        with conn:
-                            result = receive_from(conn, ctx, expected, selected, begin, progress)
-                    return f"Saved: {result}" if result else "Rejected"
+                            for index in range(count):
+                                if index:
+                                    report(f"Waiting for file {index + 1}/{count}…")
+                                try:
+                                    deadline = time.monotonic() + 120
+                                    while not stopping.is_set():
+                                        try:
+                                            conn, _ = listener.accept()
+                                            break
+                                        except TimeoutError:
+                                            if time.monotonic() >= deadline:
+                                                raise TimeoutError("No incoming file within 120 seconds")
+                                    else:
+                                        return f"Stopped. Saved {completed}/{count}."
+
+                                    with conn:
+                                        saved = receive_from(conn, ctx, expected, selected, begin, progress)
+                                except (OSError, EOFError, ValueError) as error:
+                                    return f"Saved {completed}/{count}. Stopped: {error}"
+                                if saved is None:
+                                    return f"Saved {completed}/{count}. File rejected."
+                                completed += 1
+                    return f"Saved {completed} file(s) to {selected}"
                 ctx = client_context(cert, key, trust)
                 # Trust is restricted to the independently verified certificate;
                 # session also checks its exact fingerprint before sending data.
                 ctx.check_hostname = False
-                ok = send_to((address,p), ctx, address, expected, selected, progress, on_prepared=begin)
-                return "Transfer complete" if ok else "Rejected or incomplete"
+                for path in selected:
+                    if stopping.is_set():
+                        return f"Stopped. Sent {completed}/{count}."
+                    report(f"Preparing {Path(path).name} ({completed + 1}/{count})…")
+                    try:
+                        ok = send_to((address, p), ctx, address, expected, path, progress, on_prepared=begin)
+                    except (OSError, EOFError, ValueError) as error:
+                        return f"Sent {completed}/{count}. Stopped: {error}"
+                    if not ok:
+                        return f"Sent {completed}/{count}. File rejected or incomplete."
+                    completed += 1
+                return f"Sent {completed} file(s)"
         for button in buttons:
             button.setEnabled(False)
         status.setText("Waiting for peer…" if receiving else "Preparing file…")
@@ -223,13 +268,16 @@ def main():
         job.progress.connect(status.setText)
         job.result.connect(status.setText)
         job.finished.connect(lambda: [b.setEnabled(True) for b in buttons])
+        stop.setEnabled(True)
+        job.finished.connect(lambda: stop.setEnabled(False))
         job.start()
-    for label, receiving in (("Send file", False), ("Receive one file", True)):
+    for label, receiving in (("Send files", False), ("Receive files", True)):
         button = QPushButton(label)
         button.clicked.connect(lambda checked=False, r=receiving: start(r))
         buttons.append(button)
         layout.addWidget(button)
     layout.addWidget(status)
+    app.aboutToQuit.connect(stopping.set)
     window.show()
     result = app.exec()
     if job is not None:
