@@ -13,3 +13,5 @@ Run the desktop suite with `python -m unittest discover -s tests -v` and the Kot
 Open release gates include physical-device transfers, interruption recovery, background transfers, large-file and disk-exhaustion tests, and measured Wi-Fi throughput. Desktop receive requires a destination filesystem supporting hard links.
 
 Each app keeps the latest 100 completed transfers on the device. The history records the filename, direction and completion time. The desktop and launcher use the original ZShare V6 logo.
+
+This Android preview generates a new Keystore identity with TLS-compatible signing parameters. If upgrading an older preview, exchange and verify the Android certificate again.
