@@ -54,8 +54,17 @@ class TransferInstrumentation : Instrumentation() {
                     onListening = { ready.complete(it) })
             }
             val port = ready.get(15, TimeUnit.SECONDS)
-            check(TransferBridge(app).send(source, name, Endpoint("loopback", "127.0.0.1", port),
-                bundle, fingerprint))
+            try {
+                check(TransferBridge(app).send(source, name, Endpoint("loopback", "127.0.0.1", port),
+                    bundle, fingerprint))
+            } catch (senderError: Exception) {
+                try {
+                    receiving.get(5, TimeUnit.SECONDS)
+                } catch (receiverError: Exception) {
+                    senderError.addSuppressed(receiverError.cause ?: receiverError)
+                }
+                throw senderError
+            }
             check(receiving.get(15, TimeUnit.SECONDS))
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
             val id = resolver.query(collection, arrayOf(MediaStore.Downloads._ID),
