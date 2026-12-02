@@ -16,8 +16,10 @@ import javax.net.ssl.SSLSocket
 object PcPairing {
     private const val PREFIX = "zshare:pc:v1:"
 
+    fun isPcCode(payload: String) = payload.startsWith(PREFIX) && payload.length <= 8000
+
     fun connect(context: Context, payload: String): DirectPeer {
-        require(payload.startsWith(PREFIX) && payload.length <= 8000) { "Scan the QR shown in ZShare on your PC." }
+        require(isPcCode(payload)) { "Scan the QR shown in ZShare on your PC." }
         val data = JSONObject(payload.removePrefix(PREFIX))
         val bundle = data.getString("bundle")
         val pin = PairingBundle.fingerprint(bundle)

@@ -11,8 +11,8 @@ android {
         testInstrumentationRunner = "org.zshare.app.TransferInstrumentation"
         minSdk = 30
         targetSdk = 35
-        versionCode = 5
-        versionName = "7.0-studio-camera"
+        versionCode = 6
+        versionName = "7.0-studio-live"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -23,5 +23,8 @@ android {
 dependencies {
     implementation(project(":core"))
     implementation("com.google.zxing:core:3.5.3")
-    implementation("androidx.core:core:1.13.1")
+    implementation("androidx.activity:activity:1.9.3")
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
 }

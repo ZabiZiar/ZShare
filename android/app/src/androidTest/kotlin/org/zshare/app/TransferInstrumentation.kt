@@ -48,6 +48,7 @@ class TransferInstrumentation : Instrumentation() {
                 check(android.os.SystemClock.elapsedRealtime() < deadline) { "Dashboard failed to load" }
                 Thread.sleep(100)
             }
+            uiAutomation.grantRuntimePermission(app.packageName, android.Manifest.permission.CAMERA)
             runOnMainSync {
                 val root = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
                 val container = root.getChildAt(0) as android.view.ViewGroup
@@ -57,10 +58,11 @@ class TransferInstrumentation : Instrumentation() {
             val chooserDeadline = android.os.SystemClock.elapsedRealtime() + 5000
             while (true) {
                 val window = uiAutomation.rootInActiveWindow
-                if (window?.findAccessibilityNodeInfosByText("Choose image")?.isNotEmpty() == true) break
-                check(android.os.SystemClock.elapsedRealtime() < chooserDeadline) { "QR photo chooser failed to open" }
+                if (window?.findAccessibilityNodeInfosByText("Gallery")?.isNotEmpty() == true) break
+                check(android.os.SystemClock.elapsedRealtime() < chooserDeadline) { "Live QR scanner failed to open" }
                 Thread.sleep(100)
             }
+            uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         } finally {
             runOnMainSync { activity.finish() }
         }
