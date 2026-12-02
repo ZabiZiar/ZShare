@@ -13,7 +13,13 @@ import android.app.AlertDialog
 import android.os.Bundle
 import android.content.Intent
 import android.net.Uri
-import android.widget.*
+import android.widget.ImageView
+import android.widget.FrameLayout
+import android.view.WindowInsets
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.provider.OpenableColumns
 import java.util.concurrent.Executors
 import android.os.SystemClock
@@ -24,7 +30,10 @@ import android.graphics.Bitmap
 class MainActivity : Activity() {
     private val history by lazy { TransferHistory(this) }
     private val worker = Executors.newSingleThreadExecutor()
-    private lateinit var status: TextView
+    private lateinit var dashboard: WebView
+    private var dashboardReady = false
+    private var message = "Ready to connect."
+    private var transferring = false
     private var paired: DirectPeer? = null
     @Volatile private var pairing: DirectPairing? = null
     private var selected = emptyList<Uri>()
@@ -34,59 +43,90 @@ class MainActivity : Activity() {
     private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
     private var startingHotspot = false
 
+    @Suppress("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24,24,24,24)
-        }
-        fun label(value: String) = TextView(this).apply { text = value }
-        fun button(value: String, action: () -> Unit) {
-            layout.addView(Button(this).apply { text = value; setOnClickListener { action() } })
-        }
-        layout.addView(label("ZShare • Direct Link").apply { textSize = 28f })
-        status = label("Connect to a PC to get started.")
-        layout.addView(status)
-        button("Connect to PC") { if (!busy) startDirectLink() }
-        button("Disconnect") {
-            pairing?.close()
-            if (!busy || pairing != null) {
-                hotspot?.close()
-                hotspot = null
-                paired = null
-                connectionDialog?.dismiss()
-                status.text = "Disconnected"
+        window.statusBarColor = 0xff0b0e18.toInt()
+        window.navigationBarColor = 0xff0b0e18.toInt()
+        window.setDecorFitsSystemWindows(false)
+        dashboard = WebView(this).apply {
+            setBackgroundColor(0xff0b0e18.toInt())
+            settings.javaScriptEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.blockNetworkLoads = true
+            addJavascriptInterface(DashboardActions(), "ZShare")
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                override fun onPageFinished(view: WebView, url: String) {
+                    dashboardReady = true
+                    updateDashboard()
+                }
             }
         }
-        button("Select files") {
-            if (!busy) startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        setContentView(FrameLayout(this).apply {
+            setBackgroundColor(0xff0b0e18.toInt())
+            addView(dashboard)
+            setOnApplyWindowInsetsListener { view, insets ->
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+        })
+        val html = assets.open("dashboard.html").bufferedReader().use { it.readText() }
+        dashboard.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+    }
+
+    private fun updateDashboard(text: String = message) {
+        message = text
+        if (!dashboardReady || isDestroyed || isFinishing) return
+        dashboard.evaluateJavascript(
+            "window.renderDashboard(${JSONObject.quote(message)}, ${paired != null}, ${busy || startingHotspot}, $transferring)", null)
+    }
+
+    private inner class DashboardActions {
+        @JavascriptInterface
+        fun action(action: String) {
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (action == "stop" && transferring) {
+                    stopBatch = true
+                    updateDashboard("Stopping after the current file…")
+                }
+                if (busy || startingHotspot) return@runOnUiThread
+                when (action) {
+                    "connect" -> if (paired == null) startDirectLink()
+                    "disconnect" -> {
+                        hotspot?.close()
+                        hotspot = null
+                        paired = null
+                        updateDashboard("Disconnected")
+                    }
+                    "send" -> if (paired != null) chooseFiles()
+                    "receive" -> if (paired != null) startTransfer(true)
+                    "history" -> showHistory()
+                }
+            }
+        }
+    }
+
+    private fun chooseFiles() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }, 10)
+        } catch (_: android.content.ActivityNotFoundException) {
+            updateDashboard("No file picker is available.")
         }
-        button("Send selected files") { startTransfer(false) }
-        button("Receive files") {
-            if (!busy) {
-                val count = NumberPicker(this).apply { minValue = 1; maxValue = 100 }
-                AlertDialog.Builder(this).setTitle("How many files will you receive?")
-                    .setView(count).setNegativeButton("Cancel", null)
-                    .setPositiveButton("Listen") { _, _ -> startTransfer(true, count.value) }.show()
-            }
-        }
-        button("Stop after current file") {
-            if (busy) {
-                stopBatch = true
-                status.text = "Stopping after the current file…"
-            }
-        }
-        button("Recent transfers") {
-            val entries = history.recent()
-            AlertDialog.Builder(this).setTitle("Recent transfers")
-                .setItems(entries.ifEmpty { listOf("No completed transfers yet.") }.toTypedArray(), null)
-                .setPositiveButton("Close", null).show()
-        }
-        setContentView(ScrollView(this).apply { addView(layout) })
+    }
+
+    private fun showHistory() {
+        val entries = history.recent()
+        AlertDialog.Builder(this).setTitle("Recent transfers")
+            .setItems(entries.ifEmpty { listOf("No completed transfers yet.") }.toTypedArray(), null)
+            .setPositiveButton("Close", null).show()
     }
 
     private fun startDirectLink() {
@@ -99,7 +139,7 @@ class MainActivity : Activity() {
             return
         }
         startingHotspot = true
-        status.text = "Starting Direct Link…"
+        updateDashboard("Starting Direct Link…")
         val manager = applicationContext.getSystemService(WifiManager::class.java)
         try {
             manager.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
@@ -116,16 +156,16 @@ class MainActivity : Activity() {
                     hotspot = null
                     paired = null
                     pairing?.close()
-                    if (!isDestroyed) status.text = "Direct Link stopped"
+                    if (!isDestroyed) updateDashboard("Direct Link stopped")
                 }
                 override fun onFailed(reason: Int) {
                     startingHotspot = false
-                    if (!isDestroyed) status.text = "Could not start Direct Link (code $reason). Turn on Wi-Fi and stop any other hotspot."
+                    if (!isDestroyed) updateDashboard("Could not start Direct Link (code $reason). Turn on Wi-Fi and stop any other hotspot.")
                 }
             }, Handler(Looper.getMainLooper()))
         } catch (error: RuntimeException) {
             startingHotspot = false
-            status.text = "Could not start Direct Link: ${error.message}"
+            updateDashboard("Could not start Direct Link: ${error.message}")
         }
     }
 
@@ -186,20 +226,20 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 21) {
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startDirectLink()
-            else status.text = "Wi-Fi permission is required for Direct Link."
+            else updateDashboard("Wi-Fi permission is required for Direct Link.")
         }
     }
 
-    private fun startTransfer(receive: Boolean, receiveCount: Int = 1) {
+    private fun startTransfer(receive: Boolean) {
         if (busy) return
         val device = paired
         if (device == null) {
-            status.text = "Tap Connect to PC first."
+            updateDashboard("Tap Connect to PC first.")
             return
         }
         val sources = selected
         if (!receive && sources.isEmpty()) {
-            status.text = "Select at least one file."
+            updateDashboard("Select at least one file.")
             return
         }
         val endpoint = device.host
@@ -207,8 +247,10 @@ class MainActivity : Activity() {
         val peer = device.bundle
         val fp = device.fingerprint
         stopBatch = false
-        val count = if (receive) receiveCount else sources.size
+        transferring = true
         runJob {
+            if (receive) runOnUiThread { updateDashboard("Ready to receive. Send files from your PC.") }
+            var count = if (receive) 1 else sources.size
             var completed = 0
             var lastUpdate = 0L
             val progress: (Long) -> Unit = { bytes ->
@@ -216,17 +258,17 @@ class MainActivity : Activity() {
                 if (now - lastUpdate >= 200) {
                     lastUpdate = now
                     val message = "File ${completed + 1}/$count • ${bytes / 1024} KiB"
-                    runOnUiThread { status.text = message }
+                    runOnUiThread { updateDashboard(message) }
                 }
             }
             try {
                 if (receive) {
-                    ReceiveBridge(this).receiveBatch("0.0.0.0", p, peer, fp, count, { stopBatch }, {
+                    ReceiveBridge(this).receiveBatch("0.0.0.0", p, peer, fp, { stopBatch }, {
                         history.record(it, "Received")
                         completed++
                         val message = "Saved $completed/$count to Downloads/ZShare"
-                        runOnUiThread { status.text = message }
-                    }, ::approveOffer, progress)
+                        runOnUiThread { updateDashboard(message) }
+                    }, ::approveOffer, progress, onBatchSize = { count = it })
                     "Saved $completed/$count to Downloads/ZShare"
                 } else {
                     val bridge = TransferBridge(this)
@@ -236,7 +278,7 @@ class MainActivity : Activity() {
                             null, null, null)?.use {
                             if (it.moveToFirst()) it.getString(0) else null
                         } ?: "file.bin"
-                        if (!bridge.send(source, name, Endpoint(endpoint, endpoint, p), peer, fp, progress))
+                        if (!bridge.send(source, name, Endpoint(endpoint, endpoint, p), peer, fp, progress, more = count - completed - 1))
                             return@runJob "Sent $completed/$count. File rejected or incomplete."
                         history.record(name, "Sent")
                         completed++
@@ -272,10 +314,10 @@ class MainActivity : Activity() {
     private fun runJob(action: () -> String) {
         if (busy) return
         busy = true
-        status.text = "Working…"
+        updateDashboard("Working…")
         worker.execute {
             val result = runCatching(action).getOrElse { "Failed: ${it.message ?: it.javaClass.simpleName}" }
-            runOnUiThread { if (!isDestroyed && !isFinishing) { busy = false; status.text = result } }
+            runOnUiThread { if (!isDestroyed && !isFinishing) { busy = false; transferring = false; updateDashboard(result) } }
         }
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -284,12 +326,12 @@ class MainActivity : Activity() {
             val clip = data?.clipData
             if (clip != null && clip.itemCount > 100) {
                 selected = emptyList()
-                status.text = "Select at most 100 files per batch."
+                updateDashboard("Select at most 100 files per batch.")
                 return
             }
             selected = if (clip == null) listOfNotNull(data?.data)
                        else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.distinct()
-            status.text = "${selected.size} file(s) selected"
+            if (selected.isNotEmpty()) startTransfer(false)
         }
     }
     override fun onDestroy() {
@@ -299,6 +341,9 @@ class MainActivity : Activity() {
         pairing?.close()
         connectionDialog?.dismiss()
         worker.shutdownNow()
+        dashboardReady = false
+        dashboard.removeJavascriptInterface("ZShare")
+        dashboard.destroy()
         super.onDestroy()
     }
 }

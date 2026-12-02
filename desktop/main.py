@@ -1,4 +1,4 @@
-"""Functional desktop alpha with manual verified pairing."""
+"""ZShare Direct Link desktop dashboard."""
 import sys
 import os
 import socket
@@ -10,7 +10,7 @@ from threading import Event
 from PySide6.QtCore import Qt, Signal, QThread, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPushButton,
-    QFileDialog, QMessageBox, QScrollArea, QDialog, QInputDialog, QListWidget)
+    QFileDialog, QScrollArea, QDialog, QListWidget, QFrame, QHBoxLayout, QStyle)
 from ztp.direct_link import DirectLink, remove_profile
 from ztp.qr_camera import scan_camera
 from ztp.discovery import find_direct_receiver
@@ -41,23 +41,78 @@ class Job(QThread):
 def main(smoke_directory=None):
     app = QApplication(sys.argv)
     window = QWidget()
-    window.setWindowTitle("ZShare V7 — Functional Alpha")
-    window.resize(760, 650)
-    window.setStyleSheet("QWidget { background:#131f2a;color:#ecf4f8;font-size:15px; } QPushButton { background:#244254;padding:10px;border-radius:6px; } QLineEdit,QPlainTextEdit { background:#1e293b;padding:6px; }")
+    window.setWindowTitle("ZShare Studio")
+    window.resize(720, 615)
+    window.setMinimumWidth(390)
+    window.setStyleSheet("""
+        QWidget {background:#0b0e18;color:#f4f4ff;font-family:'Segoe UI';font-size:14px}
+        QScrollArea {border:0}
+        QFrame#hero {background:qlineargradient(x1:0,y1:0,x2:1,y2:1,
+            stop:0 #262b4e,stop:.58 #192846,stop:1 #183b43);border:1px solid #3a4168;border-radius:22px}
+        QFrame#hero QLabel {background:transparent}
+        QLabel#brand {font-size:24px;font-weight:800}
+        QLabel#headline {font-size:32px;font-weight:800}
+        QLabel#subtle {color:#b4bfd7}
+        QLabel#badge {background:#151a2c;border:1px solid #2a3147;border-radius:13px;padding:6px 11px;color:#c2cceb}
+        QLabel#status {background:#111626;border:1px solid #222940;border-radius:12px;padding:11px 13px;color:#c7cfe5}
+        QLabel#section {font-weight:750}
+        QPushButton {border:1px solid #2a3147;padding:10px 14px;border-radius:12px;background:#151a2c;color:#f4f4ff}
+        QPushButton:hover {background:#232b46;border-color:#586586}
+        QPushButton:focus {border:2px solid #cec4ff}
+        QPushButton:disabled {background:#121626;color:#818ba5}
+        QPushButton#primary {background:#a9f5d6;color:#0a3027;font-weight:750;border:0}
+        QPushButton#primary:disabled {background:#405b59;color:#cfdfdc}
+        QPushButton#tile {padding:17px 15px;min-height:44px;text-align:left;font-size:17px;font-weight:750}
+        QPushButton#text {background:transparent;color:#cec4ff;border:0}
+    """)
     outer = QVBoxLayout(window)
+    outer.setContentsMargins(0, 0, 0, 0)
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
     outer.addWidget(scroll)
     content = QWidget()
     scroll.setWidget(content)
     layout = QVBoxLayout(content)
+    layout.setContentsMargins(25, 22, 25, 20)
+    layout.setSpacing(11)
     root = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
     logo = QPixmap(str(root / "shared/res/drawable-nodpi/zshare_logo.png"))
     window.setWindowIcon(QIcon(logo))
-    brand = QLabel()
-    brand.setAccessibleName("ZShare")
-    brand.setPixmap(logo.scaledToHeight(60, Qt.TransformationMode.SmoothTransformation))
-    layout.addWidget(brand)
+    header = QHBoxLayout()
+    mark = QLabel()
+    mark.setPixmap(logo.scaledToHeight(28, Qt.TransformationMode.SmoothTransformation))
+    header.addWidget(mark)
+    brand = QLabel("ZShare")
+    brand.setObjectName("brand")
+    header.addWidget(brand)
+    header.addStretch()
+    badge = QLabel("Disconnected")
+    badge.setObjectName("badge")
+    header.addWidget(badge)
+    layout.addLayout(header)
+
+    hero = QFrame()
+    hero.setObjectName("hero")
+    hero_layout = QVBoxLayout(hero)
+    hero_layout.setContentsMargins(21, 21, 21, 20)
+    headline = QLabel("Connect to your phone")
+    headline.setWordWrap(True)
+    headline.setObjectName("headline")
+    hero_layout.addWidget(headline)
+    hint = QLabel("Open Connect to PC on your phone, then scan its QR.")
+    hint.setWordWrap(True)
+    hint.setObjectName("subtle")
+    hero_layout.addWidget(hint)
+    layout.addWidget(hero)
+
+    section = QLabel("Transfer files")
+    section.setObjectName("section")
+    layout.addWidget(section)
+    actions = QHBoxLayout()
+    layout.addLayout(actions)
+    activity = QLabel("Activity")
+    activity.setObjectName("section")
+    layout.addWidget(activity)
     identity = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ZShare" / "identity"
     if smoke_directory is not None:
         identity = smoke_directory / "identity"
@@ -70,11 +125,28 @@ def main(smoke_directory=None):
     local_bundle = export_bundle(cert.read_bytes())
     status = QLabel("Connect to your phone to get started.")
     status.setWordWrap(True)
+    status.setObjectName("status")
     layout.addWidget(status)
     direct_profile = None
     paired = None
     job = None
-    buttons = []
+    transfer_buttons = []
+    footer = QHBoxLayout()
+    layout.addLayout(footer)
+
+    def sync_controls(working=False):
+        connected = paired is not None
+        badge.setText("Connected" if connected else ("Connecting" if working else "Disconnected"))
+        headline.setText("Phone connected" if connected else "Connect to your phone")
+        hint.setText("Send or receive files over Direct Link." if connected else
+                     "Open Connect to PC on your phone, then scan its QR.")
+        if direct:
+            direct.setVisible(not connected)
+            direct.setEnabled(not working)
+        close_link.setVisible(connected and not working)
+        for button in transfer_buttons:
+            button.setEnabled(connected and not working)
+
 
     def save_connection(connection):
         nonlocal direct_profile, paired
@@ -88,18 +160,8 @@ def main(smoke_directory=None):
         nonlocal job
         if job is not None and job.isRunning():
             return
-        mode = QMessageBox.question(window, "Connect to phone",
-            "Scan the phone QR with this PC camera? Choose No to open a QR image.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel)
         try:
-            if mode == QMessageBox.StandardButton.Yes:
-                value = scan_camera(window)
-            elif mode == QMessageBox.StandardButton.No:
-                path, _ = QFileDialog.getOpenFileName(window, "Open connection QR", "",
-                                                     "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
-                value = read_bundle(path) if path else None
-            else:
-                return
+            value = scan_camera(window)
             if not value:
                 return
             link = DirectLink.parse(value)
@@ -119,20 +181,20 @@ def main(smoke_directory=None):
             job.paired.emit((profile, link, address, local_address))
             return "Connected to your phone"
 
-        for button in buttons:
-            button.setEnabled(False)
+        sync_controls(working=True)
         job = Job(connect)
         job.paired.connect(save_connection)
         job.progress.connect(status.setText)
         job.result.connect(status.setText)
-        job.finished.connect(lambda: [button.setEnabled(True) for button in buttons])
+        job.finished.connect(sync_controls)
         job.start()
 
+    direct = None
     if sys.platform == "win32":
         direct = QPushButton("Connect to phone")
         direct.clicked.connect(join_direct)
-        layout.addWidget(direct)
-        buttons.append(direct)
+        direct.setObjectName("primary")
+        hero_layout.addWidget(direct, alignment=Qt.AlignmentFlag.AlignLeft)
 
     def disconnect():
         nonlocal paired, direct_profile
@@ -144,11 +206,12 @@ def main(smoke_directory=None):
     def disconnect_clicked():
         disconnect()
         status.setText("Disconnected")
+        sync_controls()
 
     close_link = QPushButton("Disconnect")
     close_link.clicked.connect(disconnect_clicked)
-    layout.addWidget(close_link)
-    buttons.append(close_link)
+    close_link.setObjectName("text")
+    footer.addWidget(close_link)
     history = History(identity.parent / "transfers.sqlite3")
 
     def record(name, direction):
@@ -176,10 +239,13 @@ def main(smoke_directory=None):
 
     history_button = QPushButton("Recent transfers")
     history_button.clicked.connect(show_history)
-    layout.addWidget(history_button)
+    history_button.setObjectName("text")
+    footer.insertWidget(0, history_button)
+    footer.addStretch()
     stop = QPushButton("Stop after current file")
-    stop.setEnabled(False)
-    layout.addWidget(stop)
+    stop.setObjectName("text")
+    stop.setVisible(False)
+    footer.addWidget(stop)
     stopping = Event()
     stop.clicked.connect(stopping.set)
     def start(receiving):
@@ -197,10 +263,7 @@ def main(smoke_directory=None):
             selected = QFileDialog.getExistingDirectory(window, "Receive into folder")
             if not selected:
                 return
-            count, approved = QInputDialog.getInt(window, "Receive files",
-                "How many files may this verified peer save in the selected folder?", 1, 1, 100)
-            if not approved:
-                return
+            count = 1
         else:
             selected, _ = QFileDialog.getOpenFileNames(window, "Select files")
             if not selected:
@@ -213,6 +276,7 @@ def main(smoke_directory=None):
         stopping.clear()
 
         def action(report):
+            nonlocal count
             completed = 0
             meter = None
             last_update = 0.0
@@ -244,9 +308,16 @@ def main(smoke_directory=None):
                         listener.listen(1)
                         listener.settimeout(0.5)
                         report("Waiting for the phone to send…")
-                        for index in range(count):
-                            if index:
-                                report(f"Waiting for file {index + 1}/{count}…")
+                        def on_offer(more):
+                            nonlocal count
+                            if completed == 0:
+                                count = more + 1
+                            if more != count - completed - 1:
+                                raise ValueError("Unexpected batch count")
+
+                        while completed < count:
+                            if completed:
+                                report(f"Waiting for file {completed + 1}/{count}…")
                             try:
                                 deadline = time.monotonic() + 120
                                 while not stopping.is_set():
@@ -260,7 +331,7 @@ def main(smoke_directory=None):
                                     return f"Stopped. Saved {completed}/{count}."
 
                                 with conn:
-                                    saved = receive_from(conn, ctx, expected, selected, begin, progress)
+                                    saved = receive_from(conn, ctx, expected, selected, begin, progress, on_offer=on_offer)
                             except (OSError, EOFError, ValueError) as error:
                                 return f"Saved {completed}/{count}. Stopped: {error}"
                             if saved is None:
@@ -278,7 +349,7 @@ def main(smoke_directory=None):
                         return f"Stopped. Sent {completed}/{count}."
                     report(f"Preparing {Path(path).name} ({completed + 1}/{count})…")
                     try:
-                        ok = send_to(endpoint, ctx, endpoint[0], expected, path, progress, on_prepared=begin)
+                        ok = send_to(endpoint, ctx, endpoint[0], expected, path, progress, on_prepared=begin, more=count - completed - 1)
                     except (OSError, EOFError, ValueError) as error:
                         return f"Sent {completed}/{count}. Stopped: {error}"
                     if not ok:
@@ -286,22 +357,25 @@ def main(smoke_directory=None):
                     record(Path(path).name, "Sent")
                     completed += 1
                 return f"Sent {completed} file(s)"
-        for button in buttons:
-            button.setEnabled(False)
+        sync_controls(working=True)
         status.setText("Waiting for peer…" if receiving else "Preparing file…")
         job = Job(action)
         job.progress.connect(status.setText)
         job.result.connect(status.setText)
-        job.finished.connect(lambda: [b.setEnabled(True) for b in buttons])
-        stop.setEnabled(True)
-        job.finished.connect(lambda: stop.setEnabled(False))
+        job.finished.connect(sync_controls)
+        stop.show()
+        job.finished.connect(stop.hide)
         job.start()
-    for label, receiving in (("Send files", False), ("Receive files", True)):
+    for label, receiving, icon in (("Send", False, QStyle.StandardPixmap.SP_ArrowUp),
+                                  ("Receive", True, QStyle.StandardPixmap.SP_ArrowDown)):
         button = QPushButton(label)
         button.clicked.connect(lambda checked=False, r=receiving: start(r))
-        buttons.append(button)
-        layout.addWidget(button)
-    layout.addWidget(status)
+        button.setIcon(window.style().standardIcon(icon))
+        button.setObjectName("tile")
+        transfer_buttons.append(button)
+        actions.addWidget(button, 1)
+    layout.addStretch()
+    sync_controls()
     app.aboutToQuit.connect(stopping.set)
     window.show()
     if smoke_directory is not None:

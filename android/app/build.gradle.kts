@@ -11,8 +11,8 @@ android {
         testInstrumentationRunner = "org.zshare.app.TransferInstrumentation"
         minSdk = 30
         targetSdk = 35
-        versionCode = 2
-        versionName = "7.0-direct"
+        versionCode = 3
+        versionName = "7.0-studio"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

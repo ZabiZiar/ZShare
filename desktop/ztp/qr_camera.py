@@ -4,7 +4,7 @@ import time
 from PySide6.QtCore import QBuffer, QIODevice
 from PySide6.QtMultimedia import QCamera, QMediaCaptureSession
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import QDialog, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QFileDialog, QLabel, QPushButton, QVBoxLayout
 
 from .direct_link import PREFIX
 from .qr_image import read_bundle
@@ -49,6 +49,26 @@ def scan_camera(parent):
         else:
             status.setText("Scan the QR under Direct Link on the phone.")
 
+    def open_image():
+        nonlocal value
+        path, _ = QFileDialog.getOpenFileName(dialog, "Open connection QR", "",
+                                             "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
+        if not path:
+            return
+        try:
+            result = read_bundle(path)
+        except (OSError, ValueError) as error:
+            status.setText(str(error))
+            return
+        if result.startswith(PREFIX):
+            value = result
+            dialog.accept()
+        else:
+            status.setText("Open the QR shown by ZShare on your phone.")
+
+    choose = QPushButton("Open QR image")
+    choose.clicked.connect(open_image)
+    layout.addWidget(choose)
     video.videoSink().videoFrameChanged.connect(frame_changed)
     camera.errorOccurred.connect(lambda _, message: status.setText(message + " You can open a QR image instead."))
     camera.start()

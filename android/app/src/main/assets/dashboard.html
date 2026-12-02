@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>ZShare Studio</title>
+<style>
+:root{color-scheme:dark;--bg:#0b0e18;--panel:#151a2c;--line:#2a3147;--ink:#f4f4ff;--muted:#a9b3ca;--mint:#a9f5d6;--lav:#cec4ff}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 82% 0%,#1d2240 0%,transparent 44%),var(--bg);color:var(--ink);font:500 15px/1.45 system-ui,sans-serif}
+main{width:min(100%,520px);margin:auto;padding:21px clamp(16px,5vw,25px) 25px}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:23px}
+.brand{font-size:23px;font-weight:800;letter-spacing:-.7px;display:flex;gap:10px;align-items:center}
+.logo{display:grid;place-items:center;width:34px;height:34px;background:var(--mint);border-radius:11px;color:#0f362d}
+svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.badge{font-size:12px;padding:6px 10px;border:1px solid var(--line);border-radius:30px;color:var(--muted);background:#121729;white-space:nowrap}
+.badge::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#a4a4b9;margin-right:6px}
+[data-connected=true] .badge::before{background:#76eac0;box-shadow:0 0 9px #76eac0}
+.hero{position:relative;overflow:hidden;padding:22px;border:1px solid #3a4168;border-radius:25px;background:linear-gradient(134deg,#242843,#1a2345 56%,#16373f);box-shadow:0 16px 35px #0508114d}
+.hero>*{position:relative}
+.hero .art{position:absolute;width:214px;height:214px;right:-71px;top:-61px;border:1px solid #a9f5d633;border-radius:50%;box-shadow:0 0 0 17px #a9f5d612,0 0 0 37px #a9f5d60c,0 0 0 58px #a9f5d608;pointer-events:none}
+.hero .art::after{content:'';position:absolute;left:34px;bottom:15px;width:10px;height:10px;border-radius:50%;background:var(--mint);box-shadow:0 0 17px #a9f5d6af}
+h1{font-size:clamp(25px,7vw,34px);line-height:1.08;letter-spacing:-.9px;margin:0 0 10px;font-weight:800}
+p{margin:0;color:var(--muted)}
+.hero p{max-width:245px;color:#c5cde5;font-size:13px;margin-bottom:18px}
+button{color:inherit;font:inherit;border:0;cursor:pointer;text-align:left;touch-action:manipulation}
+button:focus-visible{outline:2px solid white;outline-offset:3px}
+button:active:not(:disabled){transform:translateY(1px)}
+button:disabled{opacity:.55;cursor:default}
+.primary{display:inline-flex;align-items:center;gap:9px;padding:11px 15px;background:var(--mint);color:#0a3027;border-radius:12px;font-weight:780;min-height:44px}
+.primary svg{width:19px;height:19px}
+h2{font-size:15px;margin:22px 0 9px;font-weight:740;letter-spacing:.1px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.tile{display:grid;gap:7px;padding:14px;min-height:111px;border-radius:18px;border:1px solid var(--line);background:var(--panel)}
+.tile strong{font-size:16px}
+.tile small{font-size:12px;color:var(--muted);line-height:1.25}
+.icon{display:grid;place-items:center;width:35px;height:35px;border-radius:10px;background:#29334f;color:var(--lav)}
+.receive .icon{background:#1b3d3b;color:var(--mint)}
+.status{display:flex;align-items:center;gap:9px;min-height:44px;padding:10px 12px;border-radius:12px;background:#111626;border:1px solid #222940;color:#c7cfe5;font-size:13px}
+.status::before{content:'';width:8px;height:8px;border-radius:50%;background:#8694b8;flex:none}
+[data-busy=true] .status::before{background:var(--mint);box-shadow:0 0 8px #a9f5d6}
+.footer{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px}
+.text{min-height:44px;padding:8px 2px;background:none;color:var(--lav);font-size:13px;display:inline-flex;align-items:center;gap:6px}
+.text svg{width:17px;height:17px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="dashboard" data-connected="false" data-busy="false">
+<header><div class="brand"><span class="logo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/></svg></span>ZShare</div><span class="badge" id="badge">Disconnected</span></header>
+<section class="hero" aria-labelledby="headline"><div class="art" aria-hidden="true"></div>
+<h1 id="headline">Connect to PC</h1>
+<p id="intro">Scan one QR from the Windows app to connect and share files offline.</p>
+<button class="primary" data-action="connect" id="connect"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM21 14v4m-7 3h4m3 0h0"/></svg> Show connection QR</button>
+</section>
+<section aria-labelledby="transfer"><h2 id="transfer">Transfer files</h2>
+<div class="grid">
+<button class="tile" data-action="send" id="send" disabled><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/></svg></span><strong>Send</strong><small>Choose files to share</small></button>
+<button class="tile receive" data-action="receive" id="receive" disabled><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></span><strong>Receive</strong><small>Get files from your PC</small></button>
+</div></section>
+<section aria-labelledby="activity"><h2 id="activity">Activity</h2><div class="status" id="status" role="status">Ready to connect.</div>
+<div class="footer"><button class="text" data-action="history"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 2.5 6.3M3 7v5h5m4-5v5l3 2"/></svg>Recent transfers</button><button class="text" data-action="stop" id="stop" hidden>Stop transfer</button><button class="text" data-action="disconnect" id="disconnect" hidden>Disconnect</button></div>
+</section>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+window.renderDashboard = (message, connected, busy, transferring) => {
+  const view = byId('dashboard');
+  view.dataset.connected = connected;
+  view.dataset.busy = busy;
+  byId('status').textContent = message;
+  byId('badge').textContent = connected ? 'Connected' : (busy ? 'Connecting' : 'Disconnected');
+  byId('headline').textContent = connected ? 'PC connected' : 'Connect to PC';
+  byId('intro').textContent = connected ? 'Send or receive files over Direct Link.' :
+    'Scan one QR from the Windows app to connect and share files offline.';
+  byId('connect').hidden = connected;
+  byId('connect').disabled = busy;
+  byId('send').disabled = !connected || busy;
+  byId('receive').disabled = !connected || busy;
+  byId('stop').hidden = !transferring;
+  byId('disconnect').hidden = !connected || busy;
+};
+document.addEventListener('click', event => {
+  const button = event.target.closest('button[data-action]');
+  if (button && !button.disabled && window.ZShare) window.ZShare.action(button.dataset.action);
+});
+</script>
+</body>
+</html>

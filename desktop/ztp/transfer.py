@@ -44,11 +44,13 @@ def send_file(stream, path, progress=None):
         return send_prepared(stream, prepared, progress)
 
 
-def send_prepared(stream, prepared, progress=None):
+def send_prepared(stream, prepared, progress=None, *, more=0):
+    if type(more) is not int or not 0 <= more < 100:
+        raise ValueError("Invalid batch count")
     source, name, length, expected = prepared
     transfer_id = str(uuid.uuid4())
     send_frame(stream, {"type":"offer", "id":transfer_id, "name":name,
-                        "length":str(length), "sha256":expected})
+                        "length":str(length), "sha256":expected, "more":more})
     response = receive_frame(stream)
     if response.get("type") != "accept" or response.get("id") != transfer_id:
         return False
@@ -57,7 +59,7 @@ def send_prepared(stream, prepared, progress=None):
     return (hmac.compare_digest(actual, expected) and
             response.get("type") == "complete" and response.get("id") == transfer_id)
 
-def receive_file(stream, directory, approve, progress=None):
+def receive_file(stream, directory, approve, progress=None, *, on_offer=None):
     offer = receive_frame(stream)
     if offer.get("type") != "offer":
         raise ValueError("Expected offer")
@@ -71,6 +73,11 @@ def receive_file(stream, directory, approve, progress=None):
     expected = offer["sha256"]
     if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
         raise ValueError("Invalid digest")
+    more = offer.get("more", 0)
+    if type(more) is not int or not 0 <= more < 100:
+        raise ValueError("Invalid batch count")
+    if on_offer is not None:
+        on_offer(more)
     directory = Path(directory).resolve(strict=True)
     target = directory / name
     if target.exists() or not approve(name, length):

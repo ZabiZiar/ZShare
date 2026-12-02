@@ -28,7 +28,7 @@ Download and extract the current Android APK and Windows EXE preview artifacts f
 
 1. On the phone, tap **Connect to PC** and grant the Wi-Fi permission if Android asks.
 2. On Windows, click **Connect to phone** and scan the phone's QR. With no camera, open a QR photo taken directly from the phone. Treat the QR as private. It expires after two minutes and authorizes a single pairing.
-3. On the receiver, choose **Receive files**, select the expected count, and choose a destination on Windows. On the sender select **Send files**. Android saves approved files in Downloads/ZShare. There are no manual network fields.
+3. On the receiver, choose **Receive** and choose a destination on Windows. On the sender select **Send**. Android saves approved files in Downloads/ZShare. There are no manual network fields.
 4. Click **Disconnect** when finished. Windows removes the temporary network profile. Android stops its temporary hotspot.
 
 Direct Link needs compatible Android hotspot and Windows WLAN hardware. Windows may temporarily switch away from its Internet connection. Transfers use authenticated TLS with the exchanged certificates. The previews are development builds. Use a verified distribution channel for production.

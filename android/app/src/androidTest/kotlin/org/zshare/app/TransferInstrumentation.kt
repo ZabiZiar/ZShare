@@ -32,6 +32,22 @@ class TransferInstrumentation : Instrumentation() {
         try {
             waitForIdleSync()
             check(!activity.isFinishing)
+            val deadline = android.os.SystemClock.elapsedRealtime() + 10000
+            while (true) {
+                val result = CompletableFuture<String>()
+                runOnMainSync {
+                    val root = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
+                    val container = root.getChildAt(0) as android.view.ViewGroup
+                    val web = container.getChildAt(0) as android.webkit.WebView
+                    web.evaluateJavascript(
+                        "document.title === 'ZShare Studio' && document.querySelectorAll('input').length === 0" +
+                            " && document.getElementById('send').disabled && typeof ZShare.action === 'function'"
+                    ) { result.complete(it) }
+                }
+                if (result.get(2, TimeUnit.SECONDS) == "true") break
+                check(android.os.SystemClock.elapsedRealtime() < deadline) { "Dashboard failed to load" }
+                Thread.sleep(100)
+            }
         } finally {
             runOnMainSync { activity.finish() }
         }
@@ -61,6 +77,7 @@ class TransferInstrumentation : Instrumentation() {
         val resolver = app.contentResolver
         val temp = mutableListOf<Uri>()
         val name = "ازموینه-" + UUID.randomUUID() + ".bin"
+        val names = listOf(name, "second-$name")
         val bytes = ByteArray(700013) { (it * 7).toByte() }
         try {
             val source = downloads.publish("source-$name") { it.write(bytes) }
@@ -69,14 +86,16 @@ class TransferInstrumentation : Instrumentation() {
             val bundle = PairingBundle.export()
             val fingerprint = DeviceIdentity.fingerprint()
             val receiving = pool.submit<Boolean> {
-                ReceiveBridge(app).receiveBatch("127.0.0.1", 0, bundle, fingerprint, 1,
-                    { false }, {}, { incoming, size -> incoming == name && size == bytes.size.toLong() },
+                ReceiveBridge(app).receiveBatch("127.0.0.1", 0, bundle, fingerprint,
+                    { false }, {}, { incoming, size -> incoming in names && size == bytes.size.toLong() },
                     onListening = { ready.complete(it) })
             }
             val port = ready.get(15, TimeUnit.SECONDS)
             try {
-                check(TransferBridge(app).send(source, name, Endpoint("loopback", "127.0.0.1", port),
-                    bundle, fingerprint))
+                for ((index, filename) in names.withIndex()) {
+                    check(TransferBridge(app).send(source, filename, Endpoint("loopback", "127.0.0.1", port),
+                        bundle, fingerprint, more = names.lastIndex - index))
+                }
             } catch (senderError: Exception) {
                 try {
                     receiving.get(5, TimeUnit.SECONDS)
@@ -87,14 +106,16 @@ class TransferInstrumentation : Instrumentation() {
             }
             check(receiving.get(15, TimeUnit.SECONDS))
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            val id = resolver.query(collection, arrayOf(MediaStore.Downloads._ID),
-                "${MediaStore.Downloads.DISPLAY_NAME} = ?", arrayOf(name), null)!!.use {
-                check(it.moveToFirst())
-                it.getLong(0)
+            for (fileName in names) {
+                val id = resolver.query(collection, arrayOf(MediaStore.Downloads._ID),
+                    "${MediaStore.Downloads.DISPLAY_NAME} = ?", arrayOf(fileName), null)!!.use {
+                    check(it.moveToFirst())
+                    it.getLong(0)
+                }
+                val received = android.content.ContentUris.withAppendedId(collection, id)
+                temp.add(received)
+                check(resolver.openInputStream(received)!!.use { it.readBytes() }.contentEquals(bytes))
             }
-            val received = android.content.ContentUris.withAppendedId(collection, id)
-            temp.add(received)
-            check(resolver.openInputStream(received)!!.use { it.readBytes() }.contentEquals(bytes))
         } finally {
             pool.shutdownNow()
             for (uri in temp) resolver.delete(uri, null, null)

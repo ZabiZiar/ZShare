@@ -53,11 +53,12 @@ object Transfer {
     }
 
     internal fun sendPrepared(input: DataInputStream, output: DataOutputStream, prepared: Prepared,
-                              progress: (Long) -> Unit): Boolean {
+                              progress: (Long) -> Unit, more: Int = 0): Boolean {
+        require(more in 0..99)
         val (name, length, open, hash) = prepared
         val id = UUID.randomUUID().toString()
         Framing.writeFrame(output, JSONObject().put("type","offer").put("id",id)
-            .put("name",safeName(name)).put("length",length.toString()).put("sha256",hash).toString())
+            .put("name",safeName(name)).put("length",length.toString()).put("sha256",hash).put("more",more).toString())
         val answer = read(input)
         if (answer.optString("type") != "accept" || answer.optString("id") != id) return false
         val actual = open().use { Framing.stream(it, output, length, progress) }
@@ -89,7 +90,7 @@ object Transfer {
     /** Publish must call write once and expose the result only after it returns. */
     fun <T : Any> receivePublished(input: DataInputStream, output: DataOutputStream,
                 approve: (String, Long) -> Boolean, progress: (Long) -> Unit,
-                publish: (String, (OutputStream) -> Unit) -> T): T? {
+                onOffer: (Int) -> Unit = {}, publish: (String, (OutputStream) -> Unit) -> T): T? {
         val offer = read(input)
         require(offer.getString("type") == "offer")
         val id = UUID.fromString(offer.getString("id")).toString()
@@ -99,6 +100,10 @@ object Transfer {
         val length = raw.toLong()
         val hash = offer.getString("sha256")
         require(hash.matches(Regex("[0-9a-f]{64}")))
+        val more = if (offer.has("more")) (offer.get("more") as? Int)
+            ?: error("Invalid batch count") else 0
+        require(more in 0..99)
+        onOffer(more)
         if (!approve(name, length)) {
             reply(output, "reject", id)
             return null
