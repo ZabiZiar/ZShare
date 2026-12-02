@@ -23,6 +23,7 @@ import android.webkit.WebViewClient
 import android.provider.OpenableColumns
 import java.util.concurrent.Executors
 import android.os.SystemClock
+import com.google.zxing.integration.android.IntentIntegrator
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import android.graphics.Bitmap
@@ -96,6 +97,7 @@ class MainActivity : Activity() {
                 if (busy || startingHotspot) return@runOnUiThread
                 when (action) {
                     "connect" -> if (paired == null) startDirectLink()
+                    "scan" -> if (paired == null) scanPcQr()
                     "disconnect" -> {
                         hotspot?.close()
                         hotspot = null
@@ -107,6 +109,18 @@ class MainActivity : Activity() {
                     "history" -> showHistory()
                 }
             }
+        }
+    }
+
+    private fun scanPcQr() {
+        hotspot?.close()
+        hotspot = null
+        try {
+            IntentIntegrator(this).setDesiredBarcodeFormats(listOf(IntentIntegrator.QR_CODE))
+                .setPrompt("Scan the QR shown in ZShare on your PC")
+                .setBeepEnabled(false).setOrientationLocked(false).initiateScan()
+        } catch (error: RuntimeException) {
+            updateDashboard("Could not open the QR scanner: ${error.message}")
         }
     }
 
@@ -160,7 +174,7 @@ class MainActivity : Activity() {
                 }
                 override fun onFailed(reason: Int) {
                     startingHotspot = false
-                    if (!isDestroyed) updateDashboard("Could not start Direct Link (code $reason). Turn on Wi-Fi and stop any other hotspot.")
+                    if (!isDestroyed) updateDashboard("Could not start Direct Link (code $reason). Use Scan PC QR on the same Wi-Fi, or stop any other hotspot and retry.")
                 }
             }, Handler(Looper.getMainLooper()))
         } catch (error: RuntimeException) {
@@ -322,6 +336,18 @@ class MainActivity : Activity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        val scan = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+        if (scan != null) {
+            val payload = scan.contents ?: return
+            runJob {
+                val peer = PcPairing.connect(this, payload)
+                runOnUiThread {
+                    if (!isDestroyed && !isFinishing) paired = peer
+                }
+                "Connected to PC"
+            }
+            return
+        }
         if (requestCode == 10 && resultCode == RESULT_OK) {
             val clip = data?.clipData
             if (clip != null && clip.itemCount > 100) {

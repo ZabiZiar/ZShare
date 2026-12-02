@@ -21,6 +21,17 @@ PREFIX = "zshare:direct:v2:"
 WLAN = "http://www.microsoft.com/networking/WLAN/profile/v1"
 
 
+def bundle_pin(bundle):
+    if not isinstance(bundle, str) or len(bundle) > 24000:
+        raise ValueError("Invalid certificate bundle")
+    data = json.loads(bundle)
+    if not isinstance(data, dict) or not isinstance(data.get("certificate"), str):
+        raise ValueError("Invalid certificate bundle")
+    pin = fingerprint(base64.b64decode(data["certificate"], validate=True))
+    import_bundle(bundle, pin)
+    return pin
+
+
 @dataclass(frozen=True)
 class DirectLink:
     ssid: str
@@ -44,8 +55,7 @@ class DirectLink:
             raise ValueError("Invalid hotspot password")
         if security not in ("wpa2", "wpa3"):
             raise ValueError("Unsupported hotspot security")
-        pin = fingerprint(base64.b64decode(json.loads(bundle)["certificate"], validate=True))
-        import_bundle(bundle, pin)
+        pin = bundle_pin(bundle)
         host_values, port, token = (data[k] for k in ("hosts", "port", "token"))
         if not isinstance(host_values, list) or len(host_values) > 12:
             raise ValueError("Invalid Direct Link addresses")

@@ -41,7 +41,7 @@ class TransferInstrumentation : Instrumentation() {
                     val web = container.getChildAt(0) as android.webkit.WebView
                     web.evaluateJavascript(
                         "document.title === 'ZShare Studio' && document.querySelectorAll('input').length === 0" +
-                            " && document.getElementById('send').disabled && typeof ZShare.action === 'function'"
+                            " && document.getElementById('send').disabled && document.getElementById('scan').dataset.action === 'scan' && typeof ZShare.action === 'function'"
                     ) { result.complete(it) }
                 }
                 if (result.get(2, TimeUnit.SECONDS) == "true") break
@@ -72,6 +72,17 @@ class TransferInstrumentation : Instrumentation() {
             check(runCatching { exchange("wrong-token") }.isFailure)
             exchange(pairing.token)
             check(result.get(5, TimeUnit.SECONDS).fingerprint.contentEquals(pin))
+        }
+        DirectPairing().use { pairing ->
+            val hosts = DirectPairing.addresses()
+            check(hosts.isNotEmpty()) { "Emulator has no local IPv4 address" }
+            val listener = pool.submit<DirectPeer> { pairing.awaitPeer() }
+            val payload = "zshare:pc:v1:" + org.json.JSONObject()
+                .put("bundle", PairingBundle.export()).put("hosts", org.json.JSONArray(hosts))
+                .put("port", pairing.port).put("token", pairing.token)
+            val pc = PcPairing.connect(app, payload)
+            check(pc.fingerprint.contentEquals(DeviceIdentity.fingerprint()))
+            check(listener.get(5, TimeUnit.SECONDS).fingerprint.contentEquals(pc.fingerprint))
         }
         val downloads = DownloadPublisher(app)
         val resolver = app.contentResolver

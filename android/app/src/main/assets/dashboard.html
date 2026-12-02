@@ -29,6 +29,8 @@ button:focus-visible{outline:2px solid white;outline-offset:3px}
 button:active:not(:disabled){transform:translateY(1px)}
 button:disabled{opacity:.55;cursor:default}
 .primary{display:inline-flex;align-items:center;gap:9px;padding:11px 15px;background:var(--mint);color:#0a3027;border-radius:12px;font-weight:780;min-height:44px}
+.connect-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.secondary{min-height:44px;padding:9px 13px;border-radius:12px;background:#222d49;color:#eef0ff;border:1px solid #536083;font-weight:720}
 .primary svg{width:19px;height:19px}
 h2{font-size:15px;margin:22px 0 9px;font-weight:740;letter-spacing:.1px}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
@@ -51,8 +53,9 @@ h2{font-size:15px;margin:22px 0 9px;font-weight:740;letter-spacing:.1px}
 <header><div class="brand"><span class="logo"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/></svg></span>ZShare</div><span class="badge" id="badge">Disconnected</span></header>
 <section class="hero" aria-labelledby="headline"><div class="art" aria-hidden="true"></div>
 <h1 id="headline">Connect to PC</h1>
-<p id="intro">Scan one QR from the Windows app to connect and share files offline.</p>
-<button class="primary" data-action="connect" id="connect"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM21 14v4m-7 3h4m3 0h0"/></svg> Show connection QR</button>
+<p id="intro">Use either device to scan a connection QR.</p>
+<div class="connect-actions"><button class="primary" data-action="connect" id="connect"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM21 14v4m-7 3h4m3 0h0"/></svg> Show connection QR</button>
+<button class="secondary" data-action="scan" id="scan">Scan PC QR</button></div>
 </section>
 <section aria-labelledby="transfer"><h2 id="transfer">Transfer files</h2>
 <div class="grid">
@@ -73,9 +76,11 @@ window.renderDashboard = (message, connected, busy, transferring) => {
   byId('badge').textContent = connected ? 'Connected' : (busy ? 'Connecting' : 'Disconnected');
   byId('headline').textContent = connected ? 'PC connected' : 'Connect to PC';
   byId('intro').textContent = connected ? 'Send or receive files over Direct Link.' :
-    'Scan one QR from the Windows app to connect and share files offline.';
+    'Use either device to scan a connection QR.';
   byId('connect').hidden = connected;
   byId('connect').disabled = busy;
+  byId('scan').hidden = connected;
+  byId('scan').disabled = busy;
   byId('send').disabled = !connected || busy;
   byId('receive').disabled = !connected || busy;
   byId('stop').hidden = !transferring;

@@ -32,3 +32,7 @@ Download and extract the current Android APK and Windows EXE preview artifacts f
 4. Click **Disconnect** when finished. Windows removes the temporary network profile. Android stops its temporary hotspot.
 
 Direct Link needs compatible Android hotspot and Windows WLAN hardware. Windows may temporarily switch away from its Internet connection. Transfers use authenticated TLS with the exchanged certificates. The previews are development builds. Use a verified distribution channel for production.
+
+### Scan the Windows QR
+
+With both devices on the same local Wi-Fi, choose **Show connection QR** on Windows, then **Scan PC QR** on Android. The QR is valid for two minutes and is used once. This route uses the existing local network and needs no Android hotspot. Both apps must be updated to this revision. If Windows requests network access, allow ZShare on the private network you are using.

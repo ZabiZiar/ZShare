@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPush
     QFileDialog, QScrollArea, QDialog, QListWidget, QFrame, QHBoxLayout, QStyle)
 from ztp.direct_link import DirectLink, remove_profile
 from ztp.qr_camera import scan_camera
+from ztp.lan_pairing import LanPairing
 from ztp.discovery import find_direct_receiver
 from ztp.qr_image import render_bundle, read_bundle
 from ztp.progress import Progress
@@ -140,6 +141,8 @@ def main(smoke_directory=None):
         headline.setText("Phone connected" if connected else "Connect to your phone")
         hint.setText("Send or receive files over Direct Link." if connected else
                      "Open Connect to PC on your phone, then scan its QR.")
+        pc_qr.setVisible(not connected)
+        pc_qr.setEnabled(not working)
         if direct:
             direct.setVisible(not connected)
             direct.setEnabled(not working)
@@ -150,11 +153,11 @@ def main(smoke_directory=None):
 
     def save_connection(connection):
         nonlocal direct_profile, paired
-        new_profile, link, address, local_address = connection
+        new_profile, bundle, pin, address, local_address = connection
         if direct_profile:
             remove_profile(direct_profile)
         direct_profile = new_profile
-        paired = link, address, local_address
+        paired = bundle, pin, address, local_address
 
     def join_direct():
         nonlocal job
@@ -178,7 +181,7 @@ def main(smoke_directory=None):
             except Exception:
                 remove_profile(profile)
                 raise
-            job.paired.emit((profile, link, address, local_address))
+            job.paired.emit((profile, link.bundle, link.pin, address, local_address))
             return "Connected to your phone"
 
         sync_controls(working=True)
@@ -195,6 +198,56 @@ def main(smoke_directory=None):
         direct.clicked.connect(join_direct)
         direct.setObjectName("primary")
         hero_layout.addWidget(direct, alignment=Qt.AlignmentFlag.AlignLeft)
+
+    def show_pc_qr():
+        nonlocal job
+        if job is not None and job.isRunning():
+            return
+        try:
+            server = LanPairing(cert, key, local_bundle)
+        except (OSError, ValueError) as error:
+            status.setText(f"Could not show QR: {error}")
+            return
+        cancel = Event()
+        dialog = QDialog(window)
+        dialog.setWindowTitle("Connect from your phone")
+        box = QVBoxLayout(dialog)
+        box.addWidget(QLabel("Connect both devices to the same Wi-Fi and tap Scan PC QR on your phone."))
+        qr = QLabel()
+        code = QPixmap()
+        code.loadFromData(render_bundle(server.payload), "PNG")
+        qr.setPixmap(code.scaledToWidth(435, Qt.TransformationMode.FastTransformation))
+        qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(qr)
+        button = QPushButton("Cancel")
+        button.clicked.connect(dialog.reject)
+        box.addWidget(button)
+        dialog.finished.connect(lambda _: cancel.set())
+
+        def listen(report):
+            try:
+                peer = server.await_peer(cancel)
+                if peer is None:
+                    return "QR closed." if cancel.is_set() else "QR expired. Open a new QR to connect."
+                job.paired.emit((None, *peer))
+                return "Connected to your phone"
+            finally:
+                server.close()
+
+        sync_controls(working=True)
+        status.setText("Waiting for your phone to scan…")
+        job = Job(listen)
+        job.paired.connect(save_connection)
+        job.result.connect(status.setText)
+        job.finished.connect(dialog.accept)
+        job.finished.connect(sync_controls)
+        job.finished.connect(dialog.deleteLater)
+        job.start()
+        dialog.open()
+
+    pc_qr = QPushButton("Show connection QR")
+    pc_qr.clicked.connect(show_pc_qr)
+    hero_layout.addWidget(pc_qr, alignment=Qt.AlignmentFlag.AlignLeft)
 
     def disconnect():
         nonlocal paired, direct_profile
@@ -255,9 +308,8 @@ def main(smoke_directory=None):
         if paired is None:
             status.setText("Connect to your phone first.")
             return
-        link, address, local_address = paired
-        expected = link.pin
-        pem = import_bundle(link.bundle, expected)
+        bundle, expected, address, local_address = paired
+        pem = import_bundle(bundle, expected)
         p = 8765
         if receiving:
             selected = QFileDialog.getExistingDirectory(window, "Receive into folder")
@@ -377,6 +429,7 @@ def main(smoke_directory=None):
     layout.addStretch()
     sync_controls()
     app.aboutToQuit.connect(stopping.set)
+    app.aboutToQuit.connect(lambda: [dialog.reject() for dialog in window.findChildren(QDialog) if dialog.isVisible()])
     window.show()
     if smoke_directory is not None:
         image = smoke_directory / "certificate.png"
