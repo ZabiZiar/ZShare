@@ -30,3 +30,13 @@ Keep signing keys, private files, and credentials out of Git.
 4. On the sender, use **Find nearby receiver** or enter its IP and port. Select the files and send them. Each completed file is verified separately. **Stop after current file** ends a batch at a file boundary.
 
 The Windows preview smoke test starts the packaged application with an isolated identity and checks a certificate QR round trip. The Android preview is a debug APK. Physical-device tests and production signing remain release gates.
+
+### Direct Link (Android and Windows)
+
+1. On Android, tap **Direct Link • show connection QR** and grant the Android Wi-Fi permission when prompted.
+2. On Windows, click **Direct Link • connect to phone** and scan the phone QR with the PC camera. With no camera, open an image of the QR taken directly from your phone. Approve the switch to the temporary Wi-Fi network. Avoid sharing or retaining that image since it contains a temporary password.
+3. Display **Show my pairing QR** on Windows and scan it with the Android app. Confirm **Pair** on the phone.
+4. For a PC-to-phone transfer, tap **Receive files** on Android and choose the count. Choose **Send files** on Windows. Windows finds the receiving phone on the temporary network. For phone-to-PC, start Windows receive first and use Android **Find nearby receiver**.
+5. End the session with **Stop Direct Link** on Android. Windows deletes its temporary WLAN profile when ZShare exits.
+
+Direct Link requires a Wi-Fi adapter and support for Android local-only hotspot. Some PCs lack WPA3 support or have policies blocking WLAN profile changes. The local-only network may temporarily interrupt the PC's Internet connection.

@@ -1,6 +1,14 @@
 package org.zshare.app
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
+import android.net.wifi.SoftApConfiguration
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
 import android.app.AlertDialog
 import android.os.Bundle
 import android.content.Intent
@@ -26,6 +34,8 @@ class MainActivity : Activity() {
     @Volatile private var stopBatch = false
     private var busy = false
     private var picker: AlertDialog? = null
+    private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
+    private var startingHotspot = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,11 +91,20 @@ class MainActivity : Activity() {
                 "Identity ready"
             }
         }
+        button("Direct Link • show connection QR") { if (!busy) startDirectLink() }
+        button("Stop Direct Link") {
+            if (!busy) {
+                hotspot?.close()
+                hotspot = null
+                status.text = "Direct Link stopped"
+            }
+        }
         button("Scan peer QR") {
-            if (!busy) IntentIntegrator(this)
+            if (!busy) runCatching { IntentIntegrator(this)
                 .setDesiredBarcodeFormats(listOf(IntentIntegrator.QR_CODE))
                 .setPrompt("Scan the peer's ZShare certificate")
                 .setBeepEnabled(false).setBarcodeImageEnabled(false).initiateScan()
+            }.onFailure { status.text = "Cannot open camera: ${it.message}" }
         }
         button("Find nearby receiver") { if (!busy) findReceiver() }
         button("Select files") {
@@ -118,6 +137,84 @@ class MainActivity : Activity() {
         }
         layout.addView(status)
         setContentView(ScrollView(this).apply { addView(layout) })
+    }
+
+    private fun startDirectLink() {
+        hotspot?.let { showDirectQr(it); return }
+        if (startingHotspot) return
+        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
+                         else Manifest.permission.ACCESS_FINE_LOCATION
+        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(permission), 21)
+            return
+        }
+        startingHotspot = true
+        status.text = "Starting Direct Link…"
+        val manager = applicationContext.getSystemService(WifiManager::class.java)
+        try {
+            manager.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
+                override fun onStarted(session: WifiManager.LocalOnlyHotspotReservation) {
+                    startingHotspot = false
+                    if (isDestroyed || isFinishing) {
+                        session.close()
+                        return
+                    }
+                    hotspot = session
+                    showDirectQr(session)
+                }
+                override fun onStopped() {
+                    hotspot = null
+                    if (!isDestroyed) status.text = "Direct Link stopped"
+                }
+                override fun onFailed(reason: Int) {
+                    startingHotspot = false
+                    if (!isDestroyed) status.text = "Could not start Direct Link (code $reason). Turn on Wi-Fi and stop any other hotspot."
+                }
+            }, Handler(Looper.getMainLooper()))
+        } catch (error: RuntimeException) {
+            startingHotspot = false
+            status.text = "Could not start Direct Link: ${error.message}"
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showDirectQr(session: WifiManager.LocalOnlyHotspotReservation) {
+        runJob {
+            val config = session.softApConfiguration
+            val security = when (config.securityType) {
+                SoftApConfiguration.SECURITY_TYPE_WPA2_PSK,
+                SoftApConfiguration.SECURITY_TYPE_WPA3_SAE_TRANSITION -> "wpa2"
+                SoftApConfiguration.SECURITY_TYPE_WPA3_SAE -> "wpa3"
+                else -> error("This hotspot security mode is unsupported")
+            }
+            val name = requireNotNull(config.ssid)
+            val payload = "zshare:direct:v1:" + JSONObject()
+                .put("ssid", name).put("password", requireNotNull(config.passphrase))
+                .put("security", security).put("bundle", PairingBundle.export()).toString()
+            val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 700, 700)
+            val bitmap = BarcodeEncoder().createBitmap(matrix)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && hotspot === session) {
+                    val image = ImageView(this).apply {
+                        setImageBitmap(bitmap)
+                        adjustViewBounds = true
+                    }
+                    AlertDialog.Builder(this).setTitle("Direct Link")
+                        .setMessage("Scan with Direct Link on your PC. Keep this QR private.")
+                        .setView(image).setPositiveButton("Close", null).show()
+                }
+            }
+            "Direct Link is on"
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>,
+                                            grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 21) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startDirectLink()
+            else status.text = "Wi-Fi permission is required for Direct Link."
+        }
     }
 
     private fun findReceiver() {
@@ -257,11 +354,16 @@ class MainActivity : Activity() {
         val scanned = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
         if (scanned != null) {
             scanned.contents?.let {
-                if (it.length in 1..24000) {
-                    bundle.setText(it)
-                    fingerprint.setText("")
-                    status.text = "Certificate loaded. Enter the independently verified fingerprint."
-                }
+                runCatching { PairingBundle.fingerprint(it) }.onSuccess { scannedPin ->
+                    AlertDialog.Builder(this).setTitle("Pair with this computer?")
+                        .setMessage("Only approve if you just scanned the QR shown in ZShare on your PC.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Pair") { _, _ ->
+                            bundle.setText(it)
+                            fingerprint.setText(PairingPayload.encode(scannedPin))
+                            status.text = "Peer certificate verified by QR"
+                        }.show()
+                }.onFailure { status.text = "Scan the peer’s public certificate QR." }
             }
             return
         }
@@ -279,6 +381,8 @@ class MainActivity : Activity() {
     }
     override fun onDestroy() {
         stopBatch = true
+        hotspot?.close()
+        hotspot = null
         picker?.dismiss()
         worker.shutdownNow()
         super.onDestroy()

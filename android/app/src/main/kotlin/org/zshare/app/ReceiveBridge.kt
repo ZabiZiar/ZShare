@@ -24,7 +24,8 @@ class ReceiveBridge(private val context: Context) {
             listener.soTimeout = 500
             listener.bind(InetSocketAddress(bindHost, port))
             onListening(listener.localPort)
-            ReceiverAdvertisement(context, listener.localPort).use {
+            ReceiverAdvertisement(context, listener.localPort,
+                PairingPayload.encode(DeviceIdentity.fingerprint()).takeLast(16)).use {
                 repeat(count) {
                     val deadline = android.os.SystemClock.elapsedRealtime() + 120000
                     var next: SSLSocket? = null

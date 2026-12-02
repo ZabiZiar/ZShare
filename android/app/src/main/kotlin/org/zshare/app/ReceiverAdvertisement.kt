@@ -5,10 +5,9 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import java.io.Closeable
-import java.util.UUID
 
 /** Scoped to a bound listener. NSD failures still allow manual IP entry. */
-class ReceiverAdvertisement(context: Context, port: Int) : Closeable {
+class ReceiverAdvertisement(context: Context, port: Int, serviceId: String) : Closeable {
     private val manager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
     private var closed = false
     private var registered = false
@@ -26,7 +25,7 @@ class ReceiverAdvertisement(context: Context, port: Int) : Closeable {
 
     init {
         val info = NsdServiceInfo().apply {
-            serviceName = "ZShare-" + UUID.randomUUID().toString().take(8)
+            serviceName = "ZShare-" + serviceId
             serviceType = "_zshare._tcp."
             this.port = port
             setAttribute("version", "1")

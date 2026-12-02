@@ -10,13 +10,24 @@ object PairingBundle {
         .put("certificate", Base64.encodeToString(DeviceIdentity.certificate(), Base64.NO_WRAP))
         .toString()
 
-    fun importVerified(payload: String, fingerprint: ByteArray): KeyStore {
+    fun fingerprint(payload: String): ByteArray {
+        val der = decode(payload)
+        val certificate = java.security.cert.CertificateFactory.getInstance("X.509")
+            .generateCertificate(der.inputStream())
+        val pin = java.security.MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+        PeerCertificate.trust(der, pin)
+        return pin
+    }
+
+    fun importVerified(payload: String, fingerprint: ByteArray): KeyStore =
+        PeerCertificate.trust(decode(payload), fingerprint)
+
+    private fun decode(payload: String): ByteArray {
         require(payload.length <= 24000)
         val data = JSONObject(payload)
         require(data.length() == 2 && data.get("version") == 1)
         val encoded = data.get("certificate") as String
         require(encoded.matches(Regex("[A-Za-z0-9+/]+={0,2}")))
-        val der = Base64.decode(encoded, Base64.DEFAULT)
-        return PeerCertificate.trust(der, fingerprint)
+        return Base64.decode(encoded, Base64.DEFAULT)
     }
 }

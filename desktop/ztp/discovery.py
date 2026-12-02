@@ -3,6 +3,7 @@ from zeroconf import ServiceInfo, ServiceBrowser, ServiceListener, Zeroconf
 from contextlib import contextmanager
 import socket
 import uuid
+from threading import Event
 
 SERVICE = "_zshare._tcp.local."
 
@@ -66,3 +67,24 @@ def advertise_receiver(port, report):
     finally:
         if discovery is not None:
             discovery.close()
+
+
+def find_direct_receiver(pin, timeout=12):
+    """DNS-SD supplies the endpoint. Mutual TLS still verifies the full QR pin."""
+    expected = "zshare-" + pin[-16:].lower()
+    ready = Event()
+    endpoint = None
+
+    def found(service, addresses, port):
+        nonlocal endpoint
+        if addresses and service.split(".", 1)[0].lower() == expected and not ready.is_set():
+            endpoint = addresses[0], port
+            ready.set()
+
+    discovery = Discovery(found)
+    try:
+        if not ready.wait(timeout):
+            raise TimeoutError("On your phone, start Receive files, then try again.")
+        return endpoint
+    finally:
+        discovery.close()

@@ -11,7 +11,9 @@ from PySide6.QtCore import Qt, Signal, QThread, QTimer, Slot
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPushButton,
     QFileDialog, QLineEdit, QPlainTextEdit, QMessageBox, QScrollArea, QDialog, QInputDialog, QListWidget, QListWidgetItem)
-from ztp.discovery import Discovery, advertise_receiver
+from ztp.direct_link import DirectLink, remove_profile
+from ztp.qr_camera import scan_camera
+from ztp.discovery import Discovery, advertise_receiver, find_direct_receiver
 from ztp.qr_image import render_bundle, read_bundle
 from ztp.progress import Progress
 from ztp.history import History
@@ -133,6 +135,47 @@ def main(smoke_directory=None):
         finally:
             picker.deleteLater()
 
+    direct_profile = None
+    direct_pin = None
+
+    def join_direct():
+        nonlocal direct_profile, direct_pin
+        mode = QMessageBox.question(window, "Direct Link",
+            "Scan the phone's Direct Link QR with this PC camera? Choose No to open a QR image.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel)
+        try:
+            if mode == QMessageBox.StandardButton.Yes:
+                value = scan_camera(window)
+            elif mode == QMessageBox.StandardButton.No:
+                path, _ = QFileDialog.getOpenFileName(window, "Open Direct Link QR", "",
+                                                     "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
+                value = read_bundle(path) if path else None
+            else:
+                return
+            if not value:
+                return
+            link = DirectLink.parse(value)
+            if QMessageBox.question(window, "Join phone",
+                    "Switch this PC to the phone’s temporary ZShare Wi-Fi?") != QMessageBox.StandardButton.Yes:
+                return
+            new_profile = link.join()
+            if direct_profile:
+                remove_profile(direct_profile)
+            direct_profile = new_profile
+            direct_pin = link.pin
+            peer.setPlainText(link.bundle)
+            pin.setText(link.pin)
+            host.clear()
+            status.setText("Connecting to phone Wi-Fi. Exchange the PC pairing QR, then start Receive.")
+        except Exception as error:
+            status.setText(f"Direct Link failed: {error}")
+
+    if sys.platform == "win32":
+        direct = QPushButton("Direct Link • connect to phone")
+        direct.clicked.connect(join_direct)
+        layout.insertWidget(1, direct)
+        app.aboutToQuit.connect(lambda: direct_profile and remove_profile(direct_profile))
+
     def show_code():
         dialog = QDialog(window)
         dialog.setWindowTitle("My public certificate")
@@ -210,7 +253,8 @@ def main(smoke_directory=None):
             if not 1 <= p <= 65535:
                 raise ValueError("Invalid port")
             address = host.text().strip()
-            if not receiving and not address:
+            automatic = direct_profile is not None and expected == direct_pin and not address
+            if not receiving and not address and not automatic:
                 raise ValueError("Peer IP required")
         except Exception as exc:
             status.setText(str(exc))
@@ -294,12 +338,16 @@ def main(smoke_directory=None):
                 # Trust is restricted to the independently verified certificate;
                 # session also checks its exact fingerprint before sending data.
                 ctx.check_hostname = False
+                endpoint = (address, p)
+                if automatic:
+                    report("Finding your phone…")
+                    endpoint = find_direct_receiver(expected)
                 for path in selected:
                     if stopping.is_set():
                         return f"Stopped. Sent {completed}/{count}."
                     report(f"Preparing {Path(path).name} ({completed + 1}/{count})…")
                     try:
-                        ok = send_to((address, p), ctx, address, expected, path, progress, on_prepared=begin)
+                        ok = send_to(endpoint, ctx, endpoint[0], expected, path, progress, on_prepared=begin)
                     except (OSError, EOFError, ValueError) as error:
                         return f"Sent {completed}/{count}. Stopped: {error}"
                     if not ok:
