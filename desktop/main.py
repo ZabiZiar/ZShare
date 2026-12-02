@@ -6,7 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 from threading import Event
-from PySide6.QtCore import Qt, Signal, QThread, Slot
+from PySide6.QtCore import Qt, Signal, QThread, QTimer, Slot
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPushButton,
     QFileDialog, QLineEdit, QPlainTextEdit, QMessageBox, QDialog, QInputDialog, QListWidget, QListWidgetItem)
@@ -68,7 +68,7 @@ class Job(QThread):
         except Exception as exc:
             self.result.emit(f"Failed: {exc}")
 
-def main():
+def main(smoke_directory=None):
     app = QApplication(sys.argv)
     window = QWidget()
     window.setWindowTitle("ZShare V7 — Functional Alpha")
@@ -77,6 +77,8 @@ def main():
     layout = QVBoxLayout(window)
     layout.addWidget(QLabel("ZShare • Secure offline transfer"))
     identity = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ZShare" / "identity"
+    if smoke_directory is not None:
+        identity = smoke_directory / "identity"
     if not identity.exists():
         create_identity(identity)
     cert = identity / "device.pem"
@@ -279,10 +281,19 @@ def main():
     layout.addWidget(status)
     app.aboutToQuit.connect(stopping.set)
     window.show()
+    if smoke_directory is not None:
+        image = smoke_directory / "certificate.png"
+        image.write_bytes(render_bundle(export_bundle(cert.read_bytes())))
+        if import_bundle(read_bundle(image), own_fp) != cert.read_bytes():
+            raise RuntimeError("Packaged pairing check failed")
+        QTimer.singleShot(100, app.quit)
     result = app.exec()
     if job is not None:
         job.wait()
     return result
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--smoke-test"]:
+        with tempfile.TemporaryDirectory() as temp:
+            sys.exit(main(Path(temp)))
     sys.exit(main())
