@@ -13,9 +13,9 @@ import javax.net.ssl.SSLSocket
 class ReceiveBridge(private val context: Context) {
     fun receiveBatch(bindHost: String, port: Int, peerBundle: String, fingerprint: ByteArray,
                 count: Int, stopped: () -> Boolean, saved: () -> Unit, approve: (String, Long) -> Boolean,
-                progress: (Long) -> Unit = {}): Boolean {
+                progress: (Long) -> Unit = {}, onListening: (Int) -> Unit = {}): Boolean {
         require(count in 1..100)
-        require(port in 1..65535)
+        require(port in 0..65535)
         val tls = TransferBridge(context).tls(peerBundle, fingerprint)
         val downloads = DownloadPublisher(context)
         (tls.serverSocketFactory.createServerSocket() as SSLServerSocket).use { listener ->
@@ -23,7 +23,8 @@ class ReceiveBridge(private val context: Context) {
             listener.needClientAuth = true
             listener.soTimeout = 500
             listener.bind(InetSocketAddress(bindHost, port))
-            ReceiverAdvertisement(context, port).use {
+            onListening(listener.localPort)
+            ReceiverAdvertisement(context, listener.localPort).use {
                 repeat(count) {
                     val deadline = android.os.SystemClock.elapsedRealtime() + 120000
                     var next: SSLSocket? = null
