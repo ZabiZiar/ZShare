@@ -1,7 +1,11 @@
 """Parse an Android Direct Link QR and join its temporary Windows WLAN."""
 import base64
 from dataclasses import dataclass
+import ipaddress
 import json
+import socket
+import ssl
+import time
 from pathlib import Path
 import re
 import subprocess
@@ -9,10 +13,11 @@ import tempfile
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
-from .pairing import fingerprint
+from .framing import receive_frame, send_frame
+from .pairing import fingerprint, verify_connected_peer
 from .pairing_bundle import import_bundle
 
-PREFIX = "zshare:direct:v1:"
+PREFIX = "zshare:direct:v2:"
 WLAN = "http://www.microsoft.com/networking/WLAN/profile/v1"
 
 
@@ -23,6 +28,9 @@ class DirectLink:
     security: str
     bundle: str
     pin: str
+    hosts: tuple[str, ...]
+    port: int
+    token: str
 
     @classmethod
     def parse(cls, text):
@@ -38,7 +46,46 @@ class DirectLink:
             raise ValueError("Unsupported hotspot security")
         pin = fingerprint(base64.b64decode(json.loads(bundle)["certificate"], validate=True))
         import_bundle(bundle, pin)
-        return cls(ssid, password, security, bundle, pin)
+        host_values, port, token = (data[k] for k in ("hosts", "port", "token"))
+        if not isinstance(host_values, list) or len(host_values) > 12:
+            raise ValueError("Invalid Direct Link addresses")
+        hosts = tuple(str(ipaddress.IPv4Address(value)) for value in host_values)
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("Invalid Direct Link port")
+        if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{48}", token):
+            raise ValueError("Invalid Direct Link token")
+        return cls(ssid, password, security, bundle, pin, hosts, port, token)
+
+    def pair(self, local_bundle, *, timeout=24, fallback=None):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.check_hostname = False
+        context.load_verify_locations(cadata=import_bundle(self.bundle, self.pin).decode("ascii"))
+        deadline = time.monotonic() + timeout
+        endpoints = [(host, self.port) for host in self.hosts]
+        if fallback is not None:
+            try:
+                endpoint = fallback()
+                if endpoint not in endpoints:
+                    endpoints.insert(0, endpoint)
+            except (OSError, RuntimeError):
+                pass
+        while time.monotonic() < deadline and endpoints:
+            for endpoint in endpoints:
+                try:
+                    with socket.create_connection(endpoint, timeout=0.8) as raw:
+                        local_address = raw.getsockname()[0]
+                        raw.settimeout(3)
+                        with context.wrap_socket(raw) as tls:
+                            verify_connected_peer(tls, self.pin)
+                            send_frame(tls, {"type": "direct-pair", "token": self.token,
+                                             "bundle": local_bundle})
+                            if receive_frame(tls).get("type") == "paired":
+                                return endpoint[0], local_address
+                except (OSError, EOFError, ValueError):
+                    continue
+            time.sleep(0.25)
+        raise TimeoutError("Could not reach the phone. Keep its QR open and try again.")
 
     def profile_xml(self, profile):
         root = ET.Element("WLANProfile", xmlns=WLAN)

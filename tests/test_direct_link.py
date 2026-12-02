@@ -16,7 +16,8 @@ class DirectLinkTests(unittest.TestCase):
             _, pin = create_identity(folder)
             bundle = export_bundle((folder / "device.pem").read_bytes())
             data = {"ssid": "ZShare<&", "password": "temporary<&",
-                    "security": "wpa2", "bundle": bundle}
+                    "security": "wpa2", "bundle": bundle, "hosts": ["192.168.49.1"],
+                    "token": "ab" * 24, "port": 8766}
             link = DirectLink.parse(PREFIX + json.dumps(data))
             self.assertEqual(link.pin, pin)
             profile = ET.fromstring(link.profile_xml("ZShare-test"))

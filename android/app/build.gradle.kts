@@ -11,8 +11,8 @@ android {
         testInstrumentationRunner = "org.zshare.app.TransferInstrumentation"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "7.0-dev"
+        versionCode = 2
+        versionName = "7.0-direct"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -22,5 +22,5 @@ android {
 }
 dependencies {
     implementation(project(":core"))
-    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.5.3")
 }

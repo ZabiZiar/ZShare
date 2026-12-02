@@ -22,21 +22,13 @@ No internet is required for local transfers. Build dependencies may require inte
 
 Keep signing keys, private files, and credentials out of Git.
 
-## Try the development preview
+## Try Direct Link
 
-1. Download the Android Preview APK or Windows Preview EXE artifact from a successful GitHub Actions run for the branch you want to test. Unzip the artifact on the target device.
-2. Connect both devices to the same Wi-Fi network or hotspot. Exchange public certificate bundles in both directions. Android can scan the other screen, and the desktop app can read a QR image. Verify each SHA-256 fingerprint on the other device.
-3. Start **Receive files**, choose the expected number of files, and select a destination folder on Windows. Android saves approved files in Downloads/ZShare.
-4. On the sender, use **Find nearby receiver** or enter its IP and port. Select the files and send them. Each completed file is verified separately. **Stop after current file** ends a batch at a file boundary.
+Download and extract the current Android APK and Windows EXE preview artifacts from GitHub Actions. Both devices need the same preview revision.
 
-The Windows preview smoke test starts the packaged application with an isolated identity and checks a certificate QR round trip. The Android preview is a debug APK. Physical-device tests and production signing remain release gates.
+1. On the phone, tap **Connect to PC** and grant the Wi-Fi permission if Android asks.
+2. On Windows, click **Connect to phone** and scan the phone's QR. With no camera, open a QR photo taken directly from the phone. Treat the QR as private. It expires after two minutes and authorizes a single pairing.
+3. On the receiver, choose **Receive files**, select the expected count, and choose a destination on Windows. On the sender select **Send files**. Android saves approved files in Downloads/ZShare. There are no manual network fields.
+4. Click **Disconnect** when finished. Windows removes the temporary network profile. Android stops its temporary hotspot.
 
-### Direct Link (Android and Windows)
-
-1. On Android, tap **Direct Link • show connection QR** and grant the Android Wi-Fi permission when prompted.
-2. On Windows, click **Direct Link • connect to phone** and scan the phone QR with the PC camera. With no camera, open an image of the QR taken directly from your phone. Approve the switch to the temporary Wi-Fi network. Avoid sharing or retaining that image since it contains a temporary password.
-3. Display **Show my pairing QR** on Windows and scan it with the Android app. Confirm **Pair** on the phone.
-4. For a PC-to-phone transfer, tap **Receive files** on Android and choose the count. Choose **Send files** on Windows. Windows finds the receiving phone on the temporary network. For phone-to-PC, start Windows receive first and use Android **Find nearby receiver**.
-5. End the session with **Stop Direct Link** on Android. Windows deletes its temporary WLAN profile when ZShare exits.
-
-Direct Link requires a Wi-Fi adapter and support for Android local-only hotspot. Some PCs lack WPA3 support or have policies blocking WLAN profile changes. The local-only network may temporarily interrupt the PC's Internet connection.
+Direct Link needs compatible Android hotspot and Windows WLAN hardware. Windows may temporarily switch away from its Internet connection. Transfers use authenticated TLS with the exchanged certificates. The previews are development builds. Use a verified distribution channel for production.

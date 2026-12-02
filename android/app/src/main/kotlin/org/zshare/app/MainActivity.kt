@@ -19,21 +19,18 @@ import java.util.concurrent.Executors
 import android.os.SystemClock
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
-import com.journeyapps.barcodescanner.BarcodeEncoder
-import com.google.zxing.integration.android.IntentIntegrator
+import android.graphics.Bitmap
 
 class MainActivity : Activity() {
     private val history by lazy { TransferHistory(this) }
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
-    private lateinit var host: EditText
-    private lateinit var port: EditText
-    private lateinit var bundle: EditText
-    private lateinit var fingerprint: EditText
+    private var paired: DirectPeer? = null
+    @Volatile private var pairing: DirectPairing? = null
     private var selected = emptyList<Uri>()
     @Volatile private var stopBatch = false
     private var busy = false
-    private var picker: AlertDialog? = null
+    private var connectionDialog: AlertDialog? = null
     private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
     private var startingHotspot = false
 
@@ -44,69 +41,23 @@ class MainActivity : Activity() {
             setPadding(24,24,24,24)
         }
         fun label(value: String) = TextView(this).apply { text = value }
-        fun field(hintText: String, initial: String = "") = EditText(this).apply {
-            hint = hintText
-            setText(initial)
-            layout.addView(this)
-        }
         fun button(value: String, action: () -> Unit) {
             layout.addView(Button(this).apply { text = value; setOnClickListener { action() } })
         }
-        layout.addView(label("ZShare • Functional alpha").apply { textSize = 28f })
-        layout.addView(label("Verify the peer fingerprint independently before transferring."))
-        host = field("Peer IP (send only)")
-        port = field("Port", "8765")
-        bundle = field("Peer public certificate bundle")
-        fingerprint = field("Verified peer SHA-256 fingerprint")
-        status = label("Ready")
-        button("Show my public identity") {
-            runJob {
-                val publicBundle = PairingBundle.export()
-                val code = PairingPayload.encode(DeviceIdentity.fingerprint())
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        val content = EditText(this).apply { setText(code + "\n" + publicBundle); isFocusable = false; setTextIsSelectable(true) }
-                        AlertDialog.Builder(this).setTitle("Public identity").setView(content).setPositiveButton("Close", null).show()
-                    }
-                }
-                "Identity ready"
-            }
-        }
-        button("Show my pairing QR") {
-            runJob {
-                val bundleText = PairingBundle.export()
-                val code = QRCodeWriter().encode(bundleText, BarcodeFormat.QR_CODE, 600, 600)
-                val bitmap = BarcodeEncoder().createBitmap(code)
-                val pin = PairingPayload.encode(DeviceIdentity.fingerprint())
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        val image = ImageView(this).apply {
-                            setImageBitmap(bitmap)
-                            adjustViewBounds = true
-                        }
-                        AlertDialog.Builder(this).setTitle("My public certificate")
-                            .setMessage(pin).setView(image).setPositiveButton("Close", null).show()
-                    }
-                }
-                "Identity ready"
-            }
-        }
-        button("Direct Link • show connection QR") { if (!busy) startDirectLink() }
-        button("Stop Direct Link") {
-            if (!busy) {
+        layout.addView(label("ZShare • Direct Link").apply { textSize = 28f })
+        status = label("Connect to a PC to get started.")
+        layout.addView(status)
+        button("Connect to PC") { if (!busy) startDirectLink() }
+        button("Disconnect") {
+            pairing?.close()
+            if (!busy || pairing != null) {
                 hotspot?.close()
                 hotspot = null
-                status.text = "Direct Link stopped"
+                paired = null
+                connectionDialog?.dismiss()
+                status.text = "Disconnected"
             }
         }
-        button("Scan peer QR") {
-            if (!busy) runCatching { IntentIntegrator(this)
-                .setDesiredBarcodeFormats(listOf(IntentIntegrator.QR_CODE))
-                .setPrompt("Scan the peer's ZShare certificate")
-                .setBeepEnabled(false).setBarcodeImageEnabled(false).initiateScan()
-            }.onFailure { status.text = "Cannot open camera: ${it.message}" }
-        }
-        button("Find nearby receiver") { if (!busy) findReceiver() }
         button("Select files") {
             if (!busy) startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -135,7 +86,6 @@ class MainActivity : Activity() {
                 .setItems(entries.ifEmpty { listOf("No completed transfers yet.") }.toTypedArray(), null)
                 .setPositiveButton("Close", null).show()
         }
-        layout.addView(status)
         setContentView(ScrollView(this).apply { addView(layout) })
     }
 
@@ -164,6 +114,8 @@ class MainActivity : Activity() {
                 }
                 override fun onStopped() {
                     hotspot = null
+                    paired = null
+                    pairing?.close()
                     if (!isDestroyed) status.text = "Direct Link stopped"
                 }
                 override fun onFailed(reason: Int) {
@@ -188,23 +140,44 @@ class MainActivity : Activity() {
                 else -> error("This hotspot security mode is unsupported")
             }
             val name = requireNotNull(config.ssid)
-            val payload = "zshare:direct:v1:" + JSONObject()
-                .put("ssid", name).put("password", requireNotNull(config.passphrase))
-                .put("security", security).put("bundle", PairingBundle.export()).toString()
-            val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 700, 700)
-            val bitmap = BarcodeEncoder().createBitmap(matrix)
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed && hotspot === session) {
-                    val image = ImageView(this).apply {
-                        setImageBitmap(bitmap)
-                        adjustViewBounds = true
+            DirectPairing().use { server ->
+                pairing = server
+                try {
+                    val payload = "zshare:direct:v2:" + JSONObject()
+                        .put("ssid", name).put("password", requireNotNull(config.passphrase))
+                        .put("security", security).put("bundle", PairingBundle.export())
+                        .put("hosts", org.json.JSONArray(DirectPairing.addresses()))
+                        .put("port", server.port).put("token", server.token).toString()
+                    val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 800, 800)
+                    val pixels = IntArray(matrix.width * matrix.height) { pixel ->
+                        if (matrix[pixel % matrix.width, pixel / matrix.width]) 0xff000000.toInt() else -1
                     }
-                    AlertDialog.Builder(this).setTitle("Direct Link")
-                        .setMessage("Scan with Direct Link on your PC. Keep this QR private.")
-                        .setView(image).setPositiveButton("Close", null).show()
+                    val bitmap = Bitmap.createBitmap(pixels, matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed && hotspot === session) {
+                            val image = ImageView(this).apply {
+                                setImageBitmap(bitmap)
+                                adjustViewBounds = true
+                            }
+                            connectionDialog = AlertDialog.Builder(this).setTitle("Connect to PC")
+                                .setMessage("Scan this QR from ZShare on your PC.")
+                                .setView(image).setNegativeButton("Cancel") { _, _ -> server.close() }
+                                .setOnCancelListener { server.close() }.show()
+                        }
+                    }
+                    val peer = ReceiverAdvertisement(this, server.port,
+                        PairingPayload.encode(DeviceIdentity.fingerprint()).takeLast(16), "ZShare-Pair-").use {
+                        server.awaitPeer()
+                    }
+                    runOnUiThread {
+                        if (hotspot === session && !isFinishing && !isDestroyed) paired = peer
+                    }
+                } finally {
+                    pairing = null
+                    runOnUiThread { connectionDialog?.dismiss(); connectionDialog = null }
                 }
             }
-            "Direct Link is on"
+            "Connected to PC"
         }
     }
 
@@ -217,66 +190,22 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun findReceiver() {
-        val names = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1)
-        val services = mutableMapOf<String, android.net.nsd.NsdServiceInfo>()
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Nearby receivers")
-            .setAdapter(names) { _, index ->
-                val service = names.getItem(index)?.let(services::get) ?: return@setAdapter
-                PeerResolver(this).resolve(service) { result ->
-                    runOnUiThread {
-                        if (!isDestroyed && !isFinishing) {
-                            result.onSuccess {
-                                host.setText(it.host)
-                                port.setText(it.port.toString())
-                            }.onFailure { status.text = "Cannot resolve receiver. Enter its IP manually." }
-                        }
-                    }
-                }
-            }
-            .setNegativeButton("Close", null).create()
-        val discovery = Discovery(this, { service ->
-            runOnUiThread {
-                if (dialog.isShowing && services.put(service.serviceName, service) == null)
-                    names.add(service.serviceName)
-            }
-        }, { runOnUiThread {
-            if (dialog.isShowing) {
-                dialog.dismiss()
-                status.text = "Discovery unavailable. Enter the IP manually."
-            }
-        } }, { name -> runOnUiThread {
-            services.remove(name)
-            names.remove(name)
-        } })
-        dialog.setOnDismissListener {
-            runCatching { discovery.stop() }
-            picker = null
-        }
-        picker = dialog
-        dialog.show()
-        runCatching { discovery.start() }.onFailure {
-            dialog.dismiss()
-            status.text = "Discovery unavailable. Enter the IP manually."
-        }
-    }
-
     private fun startTransfer(receive: Boolean, receiveCount: Int = 1) {
         if (busy) return
-        val endpoint = host.text.toString().trim()
-        val p = port.text.toString().toIntOrNull()
-        val peer = bundle.text.toString()
-        val fp = runCatching {
-            val raw = fingerprint.text.toString().trim()
-            PairingPayload.parse(if (raw.startsWith("zshare:")) raw else "zshare:pair:v1:" + raw)
-        }.getOrNull()
-        val sources = selected
-        if (p == null || p !in 1..65535 || fp == null || peer.isBlank() ||
-            (!receive && (endpoint.isBlank() || sources.isEmpty()))) {
-            status.text = "Complete peer details and select a file before sending."
+        val device = paired
+        if (device == null) {
+            status.text = "Tap Connect to PC first."
             return
         }
+        val sources = selected
+        if (!receive && sources.isEmpty()) {
+            status.text = "Select at least one file."
+            return
+        }
+        val endpoint = device.host
+        val p = 8765
+        val peer = device.bundle
+        val fp = device.fingerprint
         stopBatch = false
         val count = if (receive) receiveCount else sources.size
         runJob {
@@ -346,27 +275,11 @@ class MainActivity : Activity() {
         status.text = "Working…"
         worker.execute {
             val result = runCatching(action).getOrElse { "Failed: ${it.message ?: it.javaClass.simpleName}" }
-            runOnUiThread { busy = false; status.text = result }
+            runOnUiThread { if (!isDestroyed && !isFinishing) { busy = false; status.text = result } }
         }
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
-        val scanned = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
-        if (scanned != null) {
-            scanned.contents?.let {
-                runCatching { PairingBundle.fingerprint(it) }.onSuccess { scannedPin ->
-                    AlertDialog.Builder(this).setTitle("Pair with this computer?")
-                        .setMessage("Only approve if you just scanned the QR shown in ZShare on your PC.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Pair") { _, _ ->
-                            bundle.setText(it)
-                            fingerprint.setText(PairingPayload.encode(scannedPin))
-                            status.text = "Peer certificate verified by QR"
-                        }.show()
-                }.onFailure { status.text = "Scan the peer’s public certificate QR." }
-            }
-            return
-        }
         if (requestCode == 10 && resultCode == RESULT_OK) {
             val clip = data?.clipData
             if (clip != null && clip.itemCount > 100) {
@@ -383,7 +296,8 @@ class MainActivity : Activity() {
         stopBatch = true
         hotspot?.close()
         hotspot = null
-        picker?.dismiss()
+        pairing?.close()
+        connectionDialog?.dismiss()
         worker.shutdownNow()
         super.onDestroy()
     }

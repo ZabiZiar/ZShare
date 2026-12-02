@@ -69,9 +69,9 @@ def advertise_receiver(port, report):
             discovery.close()
 
 
-def find_direct_receiver(pin, timeout=12):
+def find_direct_receiver(pin, timeout=12, prefix="zshare-"):
     """DNS-SD supplies the endpoint. Mutual TLS still verifies the full QR pin."""
-    expected = "zshare-" + pin[-16:].lower()
+    expected = prefix + pin[-16:].lower()
     ready = Event()
     endpoint = None
 

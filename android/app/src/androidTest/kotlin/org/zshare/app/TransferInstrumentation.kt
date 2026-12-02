@@ -37,6 +37,26 @@ class TransferInstrumentation : Instrumentation() {
         }
 
         val pool = Executors.newSingleThreadExecutor()
+        DirectPairing().use { pairing ->
+            val result = pool.submit<DirectPeer> { pairing.awaitPeer() }
+            val bundle = PairingBundle.export()
+            val pin = DeviceIdentity.fingerprint()
+            val tls = TransferBridge(app).tls(bundle, pin)
+            fun exchange(token: String) {
+                (tls.socketFactory.createSocket("127.0.0.1", pairing.port) as javax.net.ssl.SSLSocket).use { socket ->
+                    socket.soTimeout = 4000
+                    socket.startHandshake()
+                    val request = org.json.JSONObject().put("type", "direct-pair")
+                        .put("token", token).put("bundle", bundle)
+                    org.zshare.core.Framing.writeFrame(java.io.DataOutputStream(socket.outputStream), request.toString())
+                    val reply = org.zshare.core.Framing.readFrame(java.io.DataInputStream(socket.inputStream))
+                    check(org.json.JSONObject(reply).getString("type") == "paired")
+                }
+            }
+            check(runCatching { exchange("wrong-token") }.isFailure)
+            exchange(pairing.token)
+            check(result.get(5, TimeUnit.SECONDS).fingerprint.contentEquals(pin))
+        }
         val downloads = DownloadPublisher(app)
         val resolver = app.contentResolver
         val temp = mutableListOf<Uri>()

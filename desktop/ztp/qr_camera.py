@@ -6,6 +6,7 @@ from PySide6.QtMultimedia import QCamera, QMediaCaptureSession
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QDialog, QLabel, QVBoxLayout
 
+from .direct_link import PREFIX
 from .qr_image import read_bundle
 
 
@@ -42,7 +43,7 @@ def scan_camera(parent):
             result = read_bundle(BytesIO(bytes(buffer.data())))
         except ValueError:
             return
-        if result.startswith("zshare:direct:v1:"):
+        if result.startswith(PREFIX):
             value = result
             dialog.accept()
         else:
