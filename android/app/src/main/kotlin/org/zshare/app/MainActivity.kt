@@ -9,6 +9,10 @@ import android.widget.*
 import android.provider.OpenableColumns
 import java.util.concurrent.Executors
 import android.os.SystemClock
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import com.journeyapps.barcodescanner.BarcodeEncoder
+import com.google.zxing.integration.android.IntentIntegrator
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -19,6 +23,7 @@ class MainActivity : Activity() {
     private lateinit var fingerprint: EditText
     private var selected: Uri? = null
     private var busy = false
+    private var picker: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,6 +60,32 @@ class MainActivity : Activity() {
                 "Identity ready"
             }
         }
+        button("Show my pairing QR") {
+            runJob {
+                val bundleText = PairingBundle.export()
+                val code = QRCodeWriter().encode(bundleText, BarcodeFormat.QR_CODE, 600, 600)
+                val bitmap = BarcodeEncoder().createBitmap(code)
+                val pin = PairingPayload.encode(DeviceIdentity.fingerprint())
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        val image = ImageView(this).apply {
+                            setImageBitmap(bitmap)
+                            adjustViewBounds = true
+                        }
+                        AlertDialog.Builder(this).setTitle("My public certificate")
+                            .setMessage(pin).setView(image).setPositiveButton("Close", null).show()
+                    }
+                }
+                "Identity ready"
+            }
+        }
+        button("Scan peer QR") {
+            if (!busy) IntentIntegrator(this)
+                .setDesiredBarcodeFormats(listOf(IntentIntegrator.QR_CODE))
+                .setPrompt("Scan the peer's ZShare certificate")
+                .setBeepEnabled(false).setBarcodeImageEnabled(false).initiateScan()
+        }
+        button("Find nearby receiver") { if (!busy) findReceiver() }
         button("Select file") {
             if (!busy) startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -65,6 +96,51 @@ class MainActivity : Activity() {
         button("Receive one file") { startTransfer(true) }
         layout.addView(status)
         setContentView(ScrollView(this).apply { addView(layout) })
+    }
+
+    private fun findReceiver() {
+        val names = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1)
+        val services = mutableMapOf<String, android.net.nsd.NsdServiceInfo>()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Nearby receivers")
+            .setAdapter(names) { _, index ->
+                val service = names.getItem(index)?.let(services::get) ?: return@setAdapter
+                PeerResolver(this).resolve(service) { result ->
+                    runOnUiThread {
+                        if (!isDestroyed && !isFinishing) {
+                            result.onSuccess {
+                                host.setText(it.host)
+                                port.setText(it.port.toString())
+                            }.onFailure { status.text = "Cannot resolve receiver. Enter its IP manually." }
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Close", null).create()
+        val discovery = Discovery(this, { service ->
+            runOnUiThread {
+                if (dialog.isShowing && services.put(service.serviceName, service) == null)
+                    names.add(service.serviceName)
+            }
+        }, { runOnUiThread {
+            if (dialog.isShowing) {
+                dialog.dismiss()
+                status.text = "Discovery unavailable. Enter the IP manually."
+            }
+        } }, { name -> runOnUiThread {
+            services.remove(name)
+            names.remove(name)
+        } })
+        dialog.setOnDismissListener {
+            runCatching { discovery.stop() }
+            picker = null
+        }
+        picker = dialog
+        dialog.show()
+        runCatching { discovery.start() }.onFailure {
+            dialog.dismiss()
+            status.text = "Discovery unavailable. Enter the IP manually."
+        }
     }
 
     private fun startTransfer(receive: Boolean) {
@@ -127,12 +203,24 @@ class MainActivity : Activity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        val scanned = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+        if (scanned != null) {
+            scanned.contents?.let {
+                if (it.length in 1..24000) {
+                    bundle.setText(it)
+                    fingerprint.setText("")
+                    status.text = "Certificate loaded. Enter the independently verified fingerprint."
+                }
+            }
+            return
+        }
         if (requestCode == 10 && resultCode == RESULT_OK) {
             selected = data?.data
             status.text = "File selected"
         }
     }
     override fun onDestroy() {
+        picker?.dismiss()
         worker.shutdownNow()
         super.onDestroy()
     }

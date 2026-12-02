@@ -18,4 +18,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 }
-dependencies { implementation(project(":core")) }
+dependencies {
+    implementation(project(":core"))
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+}

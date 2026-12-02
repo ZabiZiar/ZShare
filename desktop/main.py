@@ -5,9 +5,12 @@ import socket
 import tempfile
 import time
 from pathlib import Path
-from PySide6.QtCore import QObject, Signal, QThread
+from PySide6.QtCore import Qt, Signal, QThread, Slot
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPushButton,
-    QFileDialog, QLineEdit, QPlainTextEdit, QMessageBox)
+    QFileDialog, QLineEdit, QPlainTextEdit, QMessageBox, QDialog, QListWidget, QListWidgetItem)
+from ztp.discovery import Discovery, advertise_receiver
+from ztp.qr_image import render_bundle, read_bundle
 from ztp.progress import Progress
 from ztp.identity import create_identity
 from ztp.pairing_bundle import export_bundle, import_bundle
@@ -16,6 +19,41 @@ from ztp.security import client_context, server_context
 from ztp.session import send_to, receive_from
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+
+class ReceiverPicker(QDialog):
+    changed = Signal(str, list, int)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Nearby receivers")
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Start Receive on the other device, then choose its address."))
+        self.devices = QListWidget()
+        layout.addWidget(self.devices)
+        choose = QPushButton("Use selected address")
+        choose.clicked.connect(self.pick)
+        self.devices.itemDoubleClicked.connect(self.pick)
+        layout.addWidget(choose)
+        self.endpoint = None
+        self.changed.connect(self.update_device)
+
+    @Slot(str, list, int)
+    def update_device(self, service, addresses, port):
+        for row in reversed(range(self.devices.count())):
+            if self.devices.item(row).data(Qt.ItemDataRole.UserRole)[0] == service:
+                self.devices.takeItem(row)
+        for address in addresses:
+            item = QListWidgetItem(f"{service.split('.')[0]}  •  {address}  •  port {port}")
+            item.setData(Qt.ItemDataRole.UserRole, (service, address, port))
+            self.devices.addItem(item)
+
+    def pick(self, *_):
+        item = self.devices.currentItem()
+        if item:
+            _, address, port = item.data(Qt.ItemDataRole.UserRole)
+            self.endpoint = address, port
+            self.accept()
+
 
 class Job(QThread):
     progress = Signal(str)
@@ -61,7 +99,55 @@ def main():
         layout.addWidget(widget)
     status = QLabel("Ready")
     status.setWordWrap(True)
-    buttons = []
+    def find_receiver():
+        picker = ReceiverPicker(window)
+        try:
+            discovery = Discovery(picker.changed.emit)
+            try:
+                picker.exec()
+            finally:
+                discovery.close()
+            if picker.endpoint:
+                address, selected_port = picker.endpoint
+                host.setText(address)
+                port.setText(str(selected_port))
+        except Exception as error:
+            status.setText(f"Discovery unavailable: {error}. Enter the address manually.")
+        finally:
+            picker.deleteLater()
+
+    def show_code():
+        dialog = QDialog(window)
+        dialog.setWindowTitle("My public certificate")
+        box = QVBoxLayout(dialog)
+        picture = QLabel()
+        pixmap = QPixmap()
+        pixmap.loadFromData(render_bundle(export_bundle(cert.read_bytes())), "PNG")
+        picture.setPixmap(pixmap)
+        box.addWidget(picture)
+        box.addWidget(QLabel("Verify this fingerprint on the receiving device:"))
+        box.addWidget(QLabel(own_fp))
+        dialog.exec()
+
+    def import_code():
+        filename, _ = QFileDialog.getOpenFileName(window, "Open peer QR image", "",
+                                                  "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
+        if filename:
+            try:
+                peer.setPlainText(read_bundle(filename))
+                pin.clear()
+                status.setText("Certificate loaded. Enter the independently verified fingerprint.")
+            except Exception as error:
+                status.setText(str(error))
+
+    for title, handler in (("Show my pairing QR", show_code), ("Read peer QR image", import_code)):
+        button = QPushButton(title)
+        button.clicked.connect(handler)
+        layout.addWidget(button)
+    discover = QPushButton("Find nearby receiver")
+    discover.clicked.connect(find_receiver)
+    layout.addWidget(discover)
+    buttons = [discover]
     job = None
     def start(receiving):
         nonlocal job
@@ -119,7 +205,8 @@ def main():
                         listener.bind(("0.0.0.0", p))
                         listener.listen(1)
                         listener.settimeout(120)
-                        conn, _ = listener.accept()
+                        with advertise_receiver(p, report):
+                            conn, _ = listener.accept()
                         with conn:
                             result = receive_from(conn, ctx, expected, selected, begin, progress)
                     return f"Saved: {result}" if result else "Rejected"

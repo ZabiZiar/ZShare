@@ -23,7 +23,7 @@ class ReceiveBridge(private val context: Context) {
             listener.needClientAuth = true
             listener.soTimeout = 120000
             listener.bind(InetSocketAddress(bindHost, port))
-            val socket = listener.accept() as SSLSocket
+            val socket = ReceiverAdvertisement(context, port).use { listener.accept() as SSLSocket }
             socket.use {
                 Security.authenticate(it, fingerprint, true)
                 return Transfer.receivePublished(DataInputStream(it.inputStream), DataOutputStream(it.outputStream),
