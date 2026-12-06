@@ -1,4 +1,5 @@
 """Single-file ZTP transfer over an already authenticated TLS connection."""
+from contextlib import contextmanager
 import hashlib
 import hmac
 import os
@@ -17,29 +18,48 @@ def safe_name(name):
         raise ValueError("Reserved filename")
     return name
 
-def send_file(stream, path, progress=None):
+@contextmanager
+def prepare_file(path):
     path = Path(path)
     name = safe_name(path.name)
     with path.open("rb") as source:
         length = os.fstat(source.fileno()).st_size
         validate_length(length)
         digest = hashlib.sha256()
-        while chunk := source.read(BUFFER):
+        remaining = length
+        while remaining:
+            chunk = source.read(min(BUFFER, remaining))
+            if not chunk:
+                raise EOFError("Source truncated during preparation")
             digest.update(chunk)
-        expected = digest.hexdigest()
+            remaining -= len(chunk)
+        if source.read(1):
+            raise ValueError("Source grew during preparation")
         source.seek(0)
-        transfer_id = str(uuid.uuid4())
-        send_frame(stream, {"type":"offer", "id":transfer_id, "name":name,
-                            "length":str(length), "sha256":expected})
-        response = receive_frame(stream)
-        if response.get("type") != "accept" or response.get("id") != transfer_id:
-            return False
-        actual = send_payload(stream, source, length, progress)
-        response = receive_frame(stream)
-        return (hmac.compare_digest(actual, expected) and
-                response.get("type") == "complete" and response.get("id") == transfer_id)
+        yield source, name, length, digest.hexdigest()
 
-def receive_file(stream, directory, approve, progress=None):
+
+def send_file(stream, path, progress=None):
+    with prepare_file(path) as prepared:
+        return send_prepared(stream, prepared, progress)
+
+
+def send_prepared(stream, prepared, progress=None, *, more=0):
+    if type(more) is not int or not 0 <= more < 100:
+        raise ValueError("Invalid batch count")
+    source, name, length, expected = prepared
+    transfer_id = str(uuid.uuid4())
+    send_frame(stream, {"type":"offer", "id":transfer_id, "name":name,
+                        "length":str(length), "sha256":expected, "more":more})
+    response = receive_frame(stream)
+    if response.get("type") != "accept" or response.get("id") != transfer_id:
+        return False
+    actual = send_payload(stream, source, length, progress)
+    response = receive_frame(stream)
+    return (hmac.compare_digest(actual, expected) and
+            response.get("type") == "complete" and response.get("id") == transfer_id)
+
+def receive_file(stream, directory, approve, progress=None, *, on_offer=None):
     offer = receive_frame(stream)
     if offer.get("type") != "offer":
         raise ValueError("Expected offer")
@@ -53,6 +73,11 @@ def receive_file(stream, directory, approve, progress=None):
     expected = offer["sha256"]
     if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
         raise ValueError("Invalid digest")
+    more = offer.get("more", 0)
+    if type(more) is not int or not 0 <= more < 100:
+        raise ValueError("Invalid batch count")
+    if on_offer is not None:
+        on_offer(more)
     directory = Path(directory).resolve(strict=True)
     target = directory / name
     if target.exists() or not approve(name, length):
@@ -73,8 +98,11 @@ def receive_file(stream, directory, approve, progress=None):
                 raise ValueError("Integrity mismatch")
             output.flush()
             os.fsync(output.fileno())
-        # Atomic no-overwrite publication on filesystems supporting hard links.
-        os.link(temporary, target)
+        # Windows rename is atomic and refuses to replace an existing destination.
+        if os.name == "nt":
+            os.rename(temporary, target)
+        else:
+            os.link(temporary, target)
         send_frame(stream, {"type":"complete","id":transfer_id})
         return target
     finally:

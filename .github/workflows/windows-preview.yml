@@ -13,7 +13,22 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r desktop/requirements.txt "PySide6>=6.8,<7" "pyinstaller>=6.11,<7"
       - run: python -m unittest discover -s tests -v
-      - run: python -m PyInstaller --onefile --windowed --name ZShare-Preview desktop/main.py
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet publish desktop/hotspot/ZShare.Hotspot.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o build/zshare-hotspot
+      - run: python -m PyInstaller --onefile --windowed --add-binary "build/zshare-hotspot/ZShare.Hotspot.exe:." --add-data "shared/res/drawable-nodpi/zshare_logo.png:shared/res/drawable-nodpi" --name ZShare-Preview desktop/main.py
+      - name: Launch packaged application and verify QR round trip
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $process = Start-Process -PassThru -FilePath dist/ZShare-Preview.exe -ArgumentList '--smoke-test'
+          if (!$process.WaitForExit(90000)) {
+            $process.Kill()
+            throw 'Packaged application timed out'
+          }
+          if ($process.ExitCode -ne 0) { throw "Packaged application exited with $($process.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:
           name: ZShare-Windows-development-preview

@@ -6,9 +6,9 @@ import android.net.nsd.NsdServiceInfo
 
 // Discovery results are untrusted until certificate verification.
 class Discovery(context: Context, private val found: (NsdServiceInfo) -> Unit,
-                private val failed: (Int) -> Unit) {
+                private val failed: (Int) -> Unit, private val lost: (String) -> Unit = {}) {
     private val manager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
-    private var active = false
+    @Volatile private var active = false
     private val listener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(type: String) {}
         override fun onDiscoveryStopped(type: String) {}
@@ -17,7 +17,7 @@ class Discovery(context: Context, private val found: (NsdServiceInfo) -> Unit,
             failed(error)
         }
         override fun onStopDiscoveryFailed(type: String, error: Int) { failed(error) }
-        override fun onServiceLost(service: NsdServiceInfo) {}
+        override fun onServiceLost(service: NsdServiceInfo) { lost(service.serviceName) }
         override fun onServiceFound(service: NsdServiceInfo) {
             if (service.serviceType.trimEnd('.') != "_zshare._tcp") return
             found(service)

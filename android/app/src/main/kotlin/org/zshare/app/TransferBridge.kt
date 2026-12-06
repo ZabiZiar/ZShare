@@ -23,7 +23,7 @@ class TransferBridge(private val context: Context) {
     }
 
     fun send(uri: Uri, filename: String, endpoint: Endpoint, peerBundle: String,
-             fingerprint: ByteArray, progress: (Long) -> Unit = {}): Boolean {
+             fingerprint: ByteArray, progress: (Long) -> Unit = {}, more: Int = 0, network: android.net.Network? = null, onPrepared: (Long) -> Unit = {}): Boolean {
         require(filename.isNotBlank() && filename.length <= 120)
         require(filename.none { it == '/' || it == '\\' || it.code < 32 })
         require(filename != "." && filename != "..")
@@ -34,7 +34,7 @@ class TransferBridge(private val context: Context) {
             return Session.sendSource(endpoint.host, endpoint.port, tls(peerBundle, fingerprint),
                 fingerprint, filename, size, {
                     context.contentResolver.openInputStream(uri) ?: throw IOException("Cannot reopen document")
-                }, progress)
+                }, progress, more, network?.socketFactory, onPrepared)
         }
         val folder = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "zshare-").toFile()
         try {
@@ -51,7 +51,7 @@ class TransferBridge(private val context: Context) {
                     }
                 }
             }
-            return Session.send(endpoint.host, endpoint.port, tls(peerBundle, fingerprint), fingerprint, file, progress)
+            return Session.send(endpoint.host, endpoint.port, tls(peerBundle, fingerprint), fingerprint, file, progress, more, network?.socketFactory, onPrepared)
         } finally {
             folder.deleteRecursively()
         }

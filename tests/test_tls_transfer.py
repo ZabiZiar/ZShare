@@ -8,6 +8,13 @@ from desktop.ztp.security import client_context, server_context
 from desktop.ztp.session import send_to, receive_from
 
 class TLSTransferTests(unittest.TestCase):
+    def test_invalid_source_never_opens_connection(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root, patch("socket.create_connection") as connect:
+            with self.assertRaises(FileNotFoundError):
+                send_to(("localhost", 1), None, "unused", "", Path(root) / "missing")
+            connect.assert_not_called()
+
     def test_authenticated_transfer(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)

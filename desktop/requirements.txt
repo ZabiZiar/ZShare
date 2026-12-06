@@ -1,2 +1,4 @@
 zeroconf>=0.132,<1
 cryptography>=44,<49
+qrcode[pil]>=8,<9
+zxing-cpp>=2.3,<3
