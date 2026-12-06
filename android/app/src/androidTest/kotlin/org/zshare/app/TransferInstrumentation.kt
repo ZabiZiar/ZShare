@@ -77,6 +77,16 @@ class TransferInstrumentation : Instrumentation() {
             runOnMainSync { activity.finish() }
         }
 
+        val fixture = "ZSHARE3:SEGN-7RVLRVLRVLRVLRVLRVLRVLRVLRVLRVLRVL3WLZDL4606J7RVLRVLRVLRVLRVLRVL636IB010:"
+        val compact = CompactPcQr.parse(fixture)
+        check(PcPairing.isPcCode(fixture) && PcPairing.isDirectCode(fixture))
+        check(compact.getInt("port") == 8766 && compact.getString("token") == "ab".repeat(24))
+        check(compact.getJSONArray("hosts").getString(0) == "192.168.137.1")
+        check(compact.getJSONObject("wifi").getString("ssid") == "DIRECT-ZShare-123ABC")
+        check(compact.getJSONObject("wifi").getString("passphrase") == "AB".repeat(12))
+        check(org.json.JSONObject(compact.getString("bundle")).getString("certificate") == "MAMCAQE=")
+        check(runCatching { CompactPcQr.parse(fixture.dropLast(2)) }.isFailure)
+
         val pool = Executors.newSingleThreadExecutor()
         DirectPairing().use { pairing ->
             val result = pool.submit<DirectPeer> { pairing.awaitPeer() }

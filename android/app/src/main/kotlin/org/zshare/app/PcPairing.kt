@@ -17,14 +17,15 @@ object PcPairing {
     private const val LAN_PREFIX = "zshare:pc:v1:"
     private const val DIRECT_PREFIX = "zshare:pc:v2:"
 
-    fun isDirectCode(payload: String) = payload.startsWith(DIRECT_PREFIX)
+    fun isDirectCode(payload: String) = payload.startsWith(DIRECT_PREFIX) || CompactPcQr.isDirect(payload)
     fun isPcCode(payload: String) = payload.length <= 8000 &&
-        (isDirectCode(payload) || payload.startsWith(LAN_PREFIX))
+        (payload.startsWith(CompactPcQr.PREFIX) || isDirectCode(payload) || payload.startsWith(LAN_PREFIX))
 
     fun connect(context: Context, payload: String): DirectPeer {
         require(isPcCode(payload)) { "Scan the QR shown in ZShare on your PC." }
         val direct = isDirectCode(payload)
-        val data = JSONObject(payload.removePrefix(if (direct) DIRECT_PREFIX else LAN_PREFIX))
+        val data = if (payload.startsWith(CompactPcQr.PREFIX)) CompactPcQr.parse(payload)
+                   else JSONObject(payload.removePrefix(if (direct) DIRECT_PREFIX else LAN_PREFIX))
         val bundle = data.getString("bundle")
         val pin = PairingBundle.fingerprint(bundle)
         val hosts = data.getJSONArray("hosts")

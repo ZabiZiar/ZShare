@@ -47,3 +47,9 @@ The Windows EXE includes the Wi-Fi Direct helper. When running from source, publ
 - On Windows, the dashboard displays radio and service states, including WLAN AutoConfig and Bluetooth Support Service. Windows settings remain in control of the radios.
 - **Storage** shows mounted volume capacity, used space and free space. Android categories cover readable MediaStore photos, videos and audio. Windows classifies files from a bounded scan of local disks, removable volumes and RAM disks. Protected files, apps, system data and unscanned files may be included in **Other / unclassified**.
 - The transfer panel shows per-file bytes, smoothed throughput and estimated time remaining. The estimates use measured payload throughput. The quoted speeds in any software loopback measurement do not represent actual Wi-Fi speed.
+
+### Windows Menu and compact connection QR
+
+The Windows **Menu** opens Connection, Transfer files, Storage, Connection checks and Recent transfers as sections in the main window. Its Storage cards show used, free and total space, with a single segmented bar for the readable categories.
+
+The PC QR is displayed in the main window on a white background with a quiet zone. The compact alphanumeric code uses fewer QR modules than the former JSON format. Update both apps to scan the new code. Android 7.2 also accepts Windows's earlier QR formats.

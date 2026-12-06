@@ -1,6 +1,5 @@
 """One-use QR pairing hosted by the desktop on the existing local network."""
 import ipaddress
-import json
 import secrets
 import socket
 import ssl
@@ -8,9 +7,8 @@ import time
 
 from .direct_link import bundle_pin
 from .framing import receive_frame, send_frame
+from .pc_qr import encode_pc_qr
 
-PREFIX = "zshare:pc:v1:"
-DIRECT_PREFIX = "zshare:pc:v2:"
 LOCAL_NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
 
@@ -35,12 +33,8 @@ class LanPairing:
             self.listener.bind(("0.0.0.0", 0))
             self.listener.listen(4)
             self.listener.settimeout(0.4)
-            payload = {"bundle": bundle, "hosts": hosts[:12], "port": self.listener.getsockname()[1],
-                       "token": self.token}
-            if credentials is not None:
-                payload["wifi"] = credentials
-            self.payload = (DIRECT_PREFIX if credentials is not None else PREFIX) + json.dumps(
-                payload, separators=(",", ":"))
+            self.payload = encode_pc_qr(bundle, hosts[:12], self.listener.getsockname()[1],
+                                        self.token, credentials)
         except Exception:
             self.listener.close()
             raise

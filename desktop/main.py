@@ -9,13 +9,14 @@ from pathlib import Path
 from threading import Event
 from PySide6.QtCore import Qt, Signal, QThread, QTimer
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPushButton, QProgressBar,
-    QFileDialog, QScrollArea, QDialog, QListWidget, QFrame, QHBoxLayout, QStyle)
-from ztp.device_insights import connection_status, format_bytes, storage_snapshot
-from ztp.insight_widgets import TransferPanel
+from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPushButton,
+    QFileDialog, QScrollArea, QListWidget, QFrame, QHBoxLayout, QStyle, QMenu)
+from ztp.device_insights import connection_status, storage_snapshot
+from ztp.insight_widgets import TransferPanel, storage_card
 from ztp.direct_link import DirectLink, remove_profile
 from ztp.qr_camera import scan_camera
 from ztp.lan_pairing import LanPairing
+from ztp.pc_qr import encode_pc_qr
 from ztp.windows_hotspot import WindowsHotspot
 from ztp.discovery import find_direct_receiver
 from ztp.qr_image import render_bundle, read_bundle, render_pc_qr
@@ -48,7 +49,7 @@ def main(smoke_directory=None):
     app = QApplication(sys.argv)
     window = QWidget()
     window.setWindowTitle("ZShare Studio")
-    window.resize(720, 615)
+    window.resize(830, 705)
     window.setMinimumWidth(390)
     window.setStyleSheet("""
         QWidget {background:#0b0e18;color:#f4f4ff;font-family:'Segoe UI';font-size:14px}
@@ -74,6 +75,19 @@ def main(smoke_directory=None):
         QFrame#insight QLabel {background:transparent}
         QProgressBar {min-height:8px;max-height:8px;border:0;border-radius:4px;background:#303851}
         QProgressBar::chunk {background:#a9f5d6;border-radius:4px}
+        QLabel#sectionTitle {font-size:20px;font-weight:750;background:transparent}
+        QFrame#driveCard {background:#1b2236;border:1px solid #35415a;border-radius:15px}
+        QFrame#driveCard QLabel {background:transparent}
+        QLabel#driveTitle {font-size:16px;font-weight:750;color:#edf5ff}
+        QMenu {background:#182034;border:1px solid #35415a;padding:6px;border-radius:9px}
+        QMenu::item {padding:8px 25px 8px 12px;border-radius:5px}
+        QMenu::item:selected {background:#2d3a57;color:#a9f5d6}
+        QPushButton#menu {background:#27324c;color:#ecefff;font-weight:700}
+        QPushButton#menu::menu-indicator {image:none}
+        QLabel#qrSurface {background:#ffffff;border:0;padding:0}
+        QListWidget {background:#12192a;border:1px solid #303b53;border-radius:9px;padding:4px}
+        QListWidget::item {padding:10px;border-radius:7px}
+        QListWidget::item:alternate {background:#192338}
     """)
     outer = QVBoxLayout(window)
     outer.setContentsMargins(0, 0, 0, 0)
@@ -99,7 +113,13 @@ def main(smoke_directory=None):
     badge = QLabel("Disconnected")
     badge.setObjectName("badge")
     header.addWidget(badge)
-    layout.addLayout(header)
+    menu_button = QPushButton("Menu  ▾")
+    menu_button.setObjectName("menu")
+    menu = QMenu(menu_button)
+    menu_button.setMenu(menu)
+    header.addWidget(menu_button)
+    outer.insertLayout(0, header)
+    header.setContentsMargins(25, 15, 25, 8)
 
     hero = QFrame()
     hero.setObjectName("hero")
@@ -114,6 +134,25 @@ def main(smoke_directory=None):
     hint.setObjectName("subtle")
     hero_layout.addWidget(hint)
     layout.addWidget(hero)
+
+    qr_panel = QFrame()
+    qr_panel.setObjectName("insight")
+    qr_box = QVBoxLayout(qr_panel)
+    qr_box.setContentsMargins(16, 13, 16, 13)
+    qr_title = QLabel("PC connection QR")
+    qr_title.setObjectName("sectionTitle")
+    qr_box.addWidget(qr_title)
+    qr_instructions = QLabel()
+    qr_instructions.setWordWrap(True)
+    qr_box.addWidget(qr_instructions)
+    qr_image = QLabel()
+    qr_image.setObjectName("qrSurface")
+    qr_image.setAccessibleName("ZShare PC connection QR")
+    qr_box.addWidget(qr_image, alignment=Qt.AlignmentFlag.AlignHCenter)
+    qr_cancel = QPushButton("Close QR")
+    qr_box.addWidget(qr_cancel, alignment=Qt.AlignmentFlag.AlignRight)
+    qr_panel.hide()
+    layout.addWidget(qr_panel)
 
     section = QLabel("Transfer files")
     section.setObjectName("section")
@@ -153,88 +192,68 @@ def main(smoke_directory=None):
     connection_check = None
     last_connection = {}
 
+    def reveal(widget):
+        widget.show()
+        QTimer.singleShot(0, lambda: scroll.ensureWidgetVisible(widget, 0, 14))
+
+    def section_card(title):
+        panel = QFrame()
+        panel.setObjectName("insight")
+        box = QVBoxLayout(panel)
+        box.setContentsMargins(16, 13, 16, 14)
+        label = QLabel(title)
+        label.setObjectName("sectionTitle")
+        box.addWidget(label)
+        panel.hide()
+        return panel, box
+
+    storage_panel, storage_box = section_card("Device storage")
+    storage_notice = QLabel()
+    storage_notice.setWordWrap(True)
+    storage_notice.setObjectName("subtle")
+    storage_box.addWidget(storage_notice)
+    storage_rows = QVBoxLayout()
+    storage_box.addLayout(storage_rows)
+    storage_refresh = QPushButton("Refresh storage")
+    storage_box.addWidget(storage_refresh, alignment=Qt.AlignmentFlag.AlignLeft)
+    layout.addWidget(storage_panel)
+
     def show_storage():
         nonlocal inspection
+        reveal(storage_panel)
         if inspection is not None and inspection.isRunning():
             return
         inspector_stop.clear()
-        dialog = QDialog(window)
-        dialog.setWindowTitle("Device storage")
-        dialog.resize(510, 405)
-        panel = QVBoxLayout(dialog)
-        holder = QScrollArea(dialog)
-        holder.setWidgetResizable(True)
-        pane = QWidget()
-        rows = QVBoxLayout(pane)
-        rows.setAlignment(Qt.AlignmentFlag.AlignTop)
-        notice = QLabel("Checking storage and readable file categories…")
-        rows.addWidget(notice)
-        holder.setWidget(pane)
-        panel.addWidget(holder)
+        while storage_rows.count():
+            storage_rows.takeAt(0).widget().deleteLater()
+        storage_notice.setText("Checking local drives…")
+        storage_refresh.setEnabled(False)
 
         def display(volumes):
-            if not dialog.isVisible():
-                return
-            notice.setText("Used, free and total space. Categories cover files ZShare could scan.")
-            for root, size, categories, partial in volumes:
-                card = QFrame()
-                card.setObjectName("insight")
-                content = QVBoxLayout(card)
-                content.addWidget(QLabel(root))
-                if size is None:
-                    content.addWidget(QLabel("Storage unavailable"))
-                else:
-                    content.addWidget(QLabel(f"{format_bytes(size.used)} used  ·  {format_bytes(size.free)} free  ·  "
-                                             f"{format_bytes(size.total)} total"))
-                    bar = QProgressBar()
-                    bar.setTextVisible(False)
-                    bar.setValue(round(size.used * 100 / max(size.total, 1)))
-                    bar.setAccessibleName(f"Used space on {root}")
-                    content.addWidget(bar)
-                    colors = ("#94e7cf", "#ada2ec", "#76b8e3", "#ffc78c", "#db9ad5", "#687796")
-                    for (name, amount), color in zip(categories.items(), colors):
-                        if not amount:
-                            continue
-                        label = QLabel(f"{name} · {format_bytes(amount)}")
-                        content.addWidget(label)
-                        segment = QProgressBar()
-                        segment.setTextVisible(False)
-                        segment.setRange(0, 1000)
-                        segment.setValue(round(amount * 1000 / max(size.total, 1)))
-                        segment.setStyleSheet(f"QProgressBar::chunk {{background:{color}}}")
-                        segment.setAccessibleName(f"{name} usage on {root}")
-                        content.addWidget(segment)
-                    if partial:
-                        content.addWidget(QLabel("Partial breakdown · protected or unscanned files are grouped in Other."))
-                rows.addWidget(card)
-            if not volumes:
-                notice.setText("No local storage volumes were reported.")
+            storage_notice.setText("Used and free space on each local drive." if volumes else
+                                   "No local storage volumes were reported.")
+            for drive in volumes:
+                storage_rows.addWidget(storage_card(*drive))
 
         def read_storage(_):
-            try:
-                inspection.data.emit(storage_snapshot(inspector_stop))
-                return ""
-            except Exception as error:
-                return str(error)
+            inspection.data.emit(storage_snapshot(inspector_stop))
+            return ""
 
         inspection = Job(read_storage)
         inspection.data.connect(display)
-        inspection.result.connect(lambda text: notice.setText(text) if text and dialog.isVisible() else None)
-        dialog.finished.connect(lambda _: inspector_stop.set())
-        inspection.finished.connect(lambda: dialog.deleteLater() if not dialog.isVisible() else None)
-        dialog.finished.connect(lambda _: dialog.deleteLater() if not inspection.isRunning() else None)
+        inspection.result.connect(lambda message: storage_notice.setText(message) if message else None)
+        inspection.finished.connect(lambda: storage_refresh.setEnabled(True))
         inspection.start()
-        dialog.open()
 
-    storage_button = QPushButton("Storage")
-    storage_button.setObjectName("text")
-    storage_button.clicked.connect(show_storage)
-    footer.addWidget(storage_button)
+    storage_refresh.clicked.connect(show_storage)
     connection_panel = QFrame()
     connection_panel.setObjectName("insight")
     connection_box = QVBoxLayout(connection_panel)
     connection_hint = QLabel("Checking Wi-Fi and Windows services…")
     connection_hint.setWordWrap(True)
+    connection_title = QLabel("Connection checks")
+    connection_title.setObjectName("sectionTitle")
+    connection_box.addWidget(connection_title)
     connection_box.addWidget(connection_hint)
     connection_actions = QHBoxLayout()
     connection_box.addLayout(connection_actions)
@@ -263,6 +282,7 @@ def main(smoke_directory=None):
 
     if sys.platform == "win32":
         layout.addWidget(connection_panel)
+        connection_panel.hide()
         for label, uri in (("Wi-Fi settings", "ms-settings:network-wifi"),
                            ("Bluetooth settings", "ms-settings:bluetooth")):
             button = QPushButton(label)
@@ -275,6 +295,10 @@ def main(smoke_directory=None):
             QTimer.singleShot(0, refresh_connections)
             app.applicationStateChanged.connect(
                 lambda state: refresh_connections() if state == Qt.ApplicationState.ApplicationActive else None)
+
+    def show_connection_checks():
+        reveal(connection_panel)
+        refresh_connections()
 
     def sync_controls(working=False):
         connected = paired is not None
@@ -342,7 +366,7 @@ def main(smoke_directory=None):
     if sys.platform == "win32":
         direct = QPushButton("Connect to phone")
         direct.clicked.connect(join_direct)
-        direct.setObjectName("primary")
+        direct.setText("Scan phone QR")
         hero_layout.addWidget(direct, alignment=Qt.AlignmentFlag.AlignLeft)
 
     def show_pc_qr(use_hotspot):
@@ -351,47 +375,40 @@ def main(smoke_directory=None):
             return
         if use_hotspot and last_connection.get("Wi-Fi") in ("Off", "Disabled"):
             status.setText("Wi-Fi is off. Turn it on in Wi-Fi settings and try again.")
-            refresh_connections()
+            show_connection_checks()
             return
         if use_hotspot and last_connection.get("WLAN AutoConfig") == "Stopped":
             status.setText("WLAN AutoConfig is stopped. Start it in Windows Services, then try again.")
-            refresh_connections()
+            show_connection_checks()
             return
-        cancel = Event()
-        dialog = QDialog(window)
-        dialog.setWindowTitle("ZShare PC connection QR")
-        dialog.setMaximumWidth(390)
-        box = QVBoxLayout(dialog)
-        instructions = QLabel("Starting the PC hotspot…" if use_hotspot else
-                              "On your phone, open ZShare and tap Scan PC QR. Use the same Wi-Fi on both devices.")
-        instructions.setWordWrap(True)
-        box.addWidget(instructions)
-        qr = QLabel()
-        qr.setAccessibleName("ZShare PC connection QR")
-        qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        box.addWidget(qr)
+        qr_stopped.clear()
+        qr_image.clear()
+        qr_image.hide()
+        qr_instructions.setText("Starting the PC hotspot…" if use_hotspot else
+                                "Getting the PC connection code ready…")
 
         def display_qr(payload):
-            if cancel.is_set():
+            if qr_stopped.is_set():
                 return
             code = QPixmap()
             screen = window.screen()
             available = screen.availableGeometry()
-            target = min(290, max(150, min(available.width(), available.height()) - 180))
+            target = min(380, max(180, min(available.width(), available.height()) - 140),
+                         max(180, scroll.viewport().width() - 110))
             density = screen.devicePixelRatio()
-            if not code.loadFromData(render_pc_qr(payload, int(target * density)), "PNG"):
-                cancel.set()
+            try:
+                if not code.loadFromData(render_pc_qr(payload, int(target * density)), "PNG"):
+                    raise ValueError("Could not render the QR.")
+            except (OSError, ValueError) as error:
+                qr_stopped.set()
+                status.setText(str(error))
                 return
             code.setDevicePixelRatio(density)
-            qr.setPixmap(code)
-            if use_hotspot:
-                instructions.setText("Open Scan PC QR on your phone and approve the connection when Android asks.")
-            dialog.adjustSize()
-
-        button = QPushButton("Cancel")
-        button.clicked.connect(dialog.reject)
-        box.addWidget(button)
-        dialog.finished.connect(lambda _: cancel.set())
+            qr_image.setPixmap(code)
+            qr_image.show()
+            qr_instructions.setText("Open Scan PC QR on your phone. Keep all four corners visible." if use_hotspot else
+                                    "On the same local network, open Scan PC QR on your phone.")
+            reveal(qr_panel)
 
         def listen(report):
             hotspot = None
@@ -401,17 +418,17 @@ def main(smoke_directory=None):
                         hotspot = WindowsHotspot(root / "ZShare.Hotspot.exe")
                     except (OSError, ValueError) as error:
                         return f"{error} Try Scan phone QR or Use existing Wi-Fi."
-                if cancel.is_set():
+                if qr_stopped.is_set():
                     return "QR closed."
                 server = LanPairing(cert, key, local_bundle,
                                     credentials=hotspot.credentials if hotspot else None)
                 try:
                     job.qr_ready.emit(server.payload)
-                    peer = server.await_peer(cancel)
+                    peer = server.await_peer(qr_stopped)
                 finally:
                     server.close()
                 if peer is None:
-                    return "QR closed." if cancel.is_set() else "QR expired. Open a new QR to connect."
+                    return "QR closed." if qr_stopped.is_set() else "QR expired. Open a new QR to connect."
                 job.paired.emit((None, hotspot, *peer))
                 hotspot = None
                 return "Connected to your phone"
@@ -425,13 +442,20 @@ def main(smoke_directory=None):
         job.qr_ready.connect(display_qr)
         job.paired.connect(save_connection)
         job.result.connect(status.setText)
-        job.finished.connect(dialog.accept)
+        job.finished.connect(qr_panel.hide)
         job.finished.connect(sync_controls)
-        job.finished.connect(dialog.deleteLater)
+        reveal(qr_panel)
         job.start()
-        dialog.open()
 
+    qr_stopped = Event()
+
+    def cancel_qr():
+        qr_stopped.set()
+        qr_panel.hide()
+
+    qr_cancel.clicked.connect(cancel_qr)
     pc_qr = QPushButton("Show connection QR")
+    pc_qr.setObjectName("primary")
     pc_qr.clicked.connect(lambda: show_pc_qr(sys.platform == "win32"))
     hero_layout.addWidget(pc_qr, alignment=Qt.AlignmentFlag.AlignLeft)
 
@@ -470,26 +494,24 @@ def main(smoke_directory=None):
             # The transfer has already committed on the receiver.
             pass
 
+    history_panel, history_box = section_card("Recent transfers")
+    items = QListWidget()
+    items.setAlternatingRowColors(True)
+    items.setMinimumHeight(140)
+    history_box.addWidget(items)
+    layout.addWidget(history_panel)
+
     def show_history():
-        dialog = QDialog(window)
-        dialog.resize(530, 360)
-        dialog.setWindowTitle("Recent transfers")
-        box = QVBoxLayout(dialog)
-        items = QListWidget()
+        items.clear()
         try:
             for date, direction, name in history.recent():
-                items.addItem(f"{date}  •  {direction}  •  {name}")
+                items.addItem(f"{date}  ·  {direction}  ·  {name}")
             if items.count() == 0:
                 items.addItem("No completed transfers yet.")
         except sqlite3.Error as error:
             items.addItem(f"Cannot read history: {error}")
-        box.addWidget(items)
-        dialog.exec()
+        reveal(history_panel)
 
-    history_button = QPushButton("Recent transfers")
-    history_button.clicked.connect(show_history)
-    history_button.setObjectName("text")
-    footer.insertWidget(0, history_button)
     footer.addStretch()
     stop = QPushButton("Stop after current file")
     stop.setObjectName("text")
@@ -639,11 +661,17 @@ def main(smoke_directory=None):
         button.setObjectName("tile")
         transfer_buttons.append(button)
         actions.addWidget(button, 1)
+    menu.addAction("Connection", lambda: reveal(hero))
+    menu.addAction("Transfer files", lambda: reveal(section))
+    menu.addAction("Storage", show_storage)
+    if sys.platform == "win32":
+        menu.addAction("Connection checks", show_connection_checks)
+    menu.addAction("Recent transfers", show_history)
     layout.addStretch()
     sync_controls()
     app.aboutToQuit.connect(stopping.set)
     app.aboutToQuit.connect(inspector_stop.set)
-    app.aboutToQuit.connect(lambda: [dialog.reject() for dialog in window.findChildren(QDialog) if dialog.isVisible()])
+    app.aboutToQuit.connect(qr_stopped.set)
     window.show()
     if smoke_directory is not None:
         image = smoke_directory / "certificate.png"
@@ -651,7 +679,9 @@ def main(smoke_directory=None):
         if import_bundle(read_bundle(image), own_fp) != cert.read_bytes():
             raise RuntimeError("Packaged pairing check failed")
         from io import BytesIO
-        pc_payload = "zshare:pc:v1:" + local_bundle
+        from types import SimpleNamespace
+        pc_payload = encode_pc_qr(local_bundle, ["192.168.137.1"], 8766, "ab" * 24,
+                                  {"ssid": "DIRECT-ZShare-123ABC", "passphrase": "AB" * 12})
         if read_bundle(BytesIO(render_pc_qr(pc_payload, 290))) != pc_payload:
             raise RuntimeError("Compact PC QR check failed")
         if sys.platform == "win32":
@@ -662,6 +692,12 @@ def main(smoke_directory=None):
         telemetry.update_snapshot((512, 1024, 2048.0, 0.25, False))
         if "2.0 KiB/s" not in telemetry.headline.text():
             raise RuntimeError("Transfer dashboard check failed")
+        storage_panel.show()
+        storage_rows.addWidget(storage_card("C:\\", SimpleNamespace(total=40, used=20, free=20),
+                                            {"Photos": 10, "Other / unclassified": 10}, True))
+        if (storage_panel.window() is not window or qr_panel.window() is not window or
+                [action.text() for action in menu.actions()].count("Storage") != 1):
+            raise RuntimeError("Single-window dashboard check failed")
         QTimer.singleShot(250, app.quit)
     result = app.exec()
     if job is not None:
