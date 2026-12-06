@@ -1,6 +1,9 @@
 package org.zshare.app
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.provider.Settings
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
@@ -29,6 +32,8 @@ import android.graphics.Bitmap
 
 class MainActivity : Activity() {
     private val history by lazy { TransferHistory(this) }
+    private val storageWorker = Executors.newSingleThreadExecutor()
+    private var loadingStorage = false
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var dashboard: WebView
     private var dashboardReady = false
@@ -43,6 +48,7 @@ class MainActivity : Activity() {
     private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
     private var startingHotspot = false
     private var pendingPcQr: String? = null
+    private var retryHotspot = false
     private companion object {
         const val SCAN_PC_QR = 31
     }
@@ -65,6 +71,8 @@ class MainActivity : Activity() {
                 override fun onPageFinished(view: WebView, url: String) {
                     dashboardReady = true
                     updateDashboard()
+                    updateConnections()
+                    refreshStorage()
                 }
             }
         }
@@ -88,6 +96,68 @@ class MainActivity : Activity() {
             "window.renderDashboard(${JSONObject.quote(message)}, ${paired != null}, ${busy || startingHotspot}, $transferring)", null)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (dashboardReady) updateConnections()
+    }
+
+    private fun updateConnections(): Boolean {
+        val wifi = applicationContext.getSystemService(WifiManager::class.java)?.isWifiEnabled == true
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+        val bluetooth = if (adapter == null) "Unavailable" else runCatching {
+            if (adapter.isEnabled) "On" else "Off"
+        }.getOrDefault("Permission needed")
+        if (dashboardReady && !isDestroyed) dashboard.evaluateJavascript(
+            "window.showConnections($wifi, ${JSONObject.quote(bluetooth)})", null)
+        return wifi
+    }
+
+    private fun showWifiPanel() {
+        runCatching { startActivityForResult(Intent(Settings.Panel.ACTION_WIFI), 41) }
+            .onFailure {
+                retryHotspot = false
+                pendingPcQr = null
+                updateDashboard("Open Android Wi-Fi settings to enable Wi-Fi.")
+            }
+    }
+
+    private fun enableBluetooth() {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 43)
+            return
+        }
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter ?: return
+        runCatching {
+            if (!adapter.isEnabled) startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 42)
+            else updateConnections()
+        }.onFailure { updateDashboard("Bluetooth controls are unavailable.") }
+    }
+
+    private fun storagePermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= 34) arrayOf(Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        else if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_AUDIO)
+        else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+
+    private fun refreshStorage() {
+        if (loadingStorage) return
+        loadingStorage = true
+        storageWorker.execute {
+            val result = runCatching { DeviceStorage.snapshot(this) }
+            runOnUiThread {
+                loadingStorage = false
+                if (!dashboardReady || isDestroyed || isFinishing) return@runOnUiThread
+                val script = result.fold(
+                    { "window.showStorage($it)" },
+                    { "window.showStorageError()" })
+                dashboard.evaluateJavascript(script, null)
+            }
+        }
+    }
+
     private inner class DashboardActions {
         @JavascriptInterface
         fun action(action: String) {
@@ -96,6 +166,15 @@ class MainActivity : Activity() {
                 if (action == "stop" && transferring) {
                     stopBatch = true
                     updateDashboard("Stopping after the current file…")
+                }
+                when (action) {
+                    "wifi" -> { showWifiPanel(); return@runOnUiThread }
+                    "bluetooth" -> { enableBluetooth(); return@runOnUiThread }
+                    "storage" -> { refreshStorage(); return@runOnUiThread }
+                    "media" -> {
+                        requestPermissions(storagePermissions(), 44)
+                        return@runOnUiThread
+                    }
                 }
                 if (busy || startingHotspot) return@runOnUiThread
                 when (action) {
@@ -142,6 +221,12 @@ class MainActivity : Activity() {
     }
 
     private fun startDirectLink() {
+        if (!updateConnections()) {
+            retryHotspot = true
+            updateDashboard("Wi-Fi is off. Turn it on to start Direct Link.")
+            showWifiPanel()
+            return
+        }
         hotspot?.let { showDirectQr(it); return }
         if (startingHotspot) return
         val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
@@ -236,6 +321,11 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>,
                                             grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 43) {
+            updateConnections()
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) enableBluetooth()
+        }
+        if (requestCode == 44) refreshStorage()
         if (requestCode == 22) {
             val payload = pendingPcQr
             pendingPcQr = null
@@ -270,13 +360,34 @@ class MainActivity : Activity() {
             if (receive) runOnUiThread { updateDashboard("Ready to receive. Send files from your PC.") }
             var count = if (receive) 1 else sources.size
             var completed = 0
+            var fileSize = 0L
             var lastUpdate = 0L
+            var lastBytes = 0L
+            var rate = 0.0
+            fun begin(bytes: Long) {
+                fileSize = bytes
+                lastBytes = 0
+                lastUpdate = SystemClock.elapsedRealtime()
+                rate = 0.0
+                runOnUiThread { showTransfer(0, bytes, 0.0, true) }
+            }
             val progress: (Long) -> Unit = { bytes ->
                 val now = SystemClock.elapsedRealtime()
-                if (now - lastUpdate >= 200) {
+                val elapsed = now - lastUpdate
+                if (elapsed >= 200 || bytes == fileSize) {
+                    if (elapsed > 0) {
+                        val sample = (bytes - lastBytes) * 1000.0 / elapsed
+                        rate = if (rate == 0.0) sample else rate * 0.65 + sample * 0.35
+                    }
                     lastUpdate = now
-                    val message = "File ${completed + 1}/$count • ${bytes / 1024} KiB"
-                    runOnUiThread { updateDashboard(message) }
+                    lastBytes = bytes
+                    val speed = rate
+                    val total = fileSize
+                    val message = "File ${completed + 1}/$count"
+                    runOnUiThread {
+                        updateDashboard(message)
+                        showTransfer(bytes, total, speed, false)
+                    }
                 }
             }
             try {
@@ -286,7 +397,9 @@ class MainActivity : Activity() {
                         completed++
                         val message = "Saved $completed/$count to Downloads/ZShare"
                         runOnUiThread { updateDashboard(message) }
-                    }, ::approveOffer, progress, onBatchSize = { count = it })
+                    }, { name, bytes ->
+                        approveOffer(name, bytes).also { if (it) begin(bytes) }
+                    }, progress, onBatchSize = { count = it })
                     "Saved $completed/$count to Downloads/ZShare"
                 } else {
                     val bridge = TransferBridge(this)
@@ -297,7 +410,7 @@ class MainActivity : Activity() {
                             if (it.moveToFirst()) it.getString(0) else null
                         } ?: "file.bin"
                         if (!bridge.send(source, name, Endpoint(endpoint, endpoint, p), peer, fp, progress, more = count - completed - 1,
-                            network = device.route?.network))
+                            network = device.route?.network, onPrepared = ::begin))
                             return@runJob "Sent $completed/$count. File rejected or incomplete."
                         history.record(name, "Sent")
                         completed++
@@ -308,6 +421,11 @@ class MainActivity : Activity() {
                 "Completed $completed/$count. Stopped: ${error.message ?: error.javaClass.simpleName}"
             }
         }
+    }
+
+    private fun showTransfer(bytes: Long, total: Long, speed: Double, reset: Boolean) {
+        if (!dashboardReady || isDestroyed || isFinishing) return
+        dashboard.evaluateJavascript("window.showTransfer($bytes,$total,$speed,$reset)", null)
     }
 
     private fun approveOffer(name: String, size: Long): Boolean {
@@ -341,6 +459,12 @@ class MainActivity : Activity() {
     }
     private fun connectPcQr(payload: String) {
         if (PcPairing.isDirectCode(payload)) {
+            if (!updateConnections()) {
+                pendingPcQr = payload
+                updateDashboard("Turn on Wi-Fi to join the PC hotspot.")
+                showWifiPanel()
+                return
+            }
             val required = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
                            else Manifest.permission.ACCESS_FINE_LOCATION
             if (checkSelfPermission(required) != PackageManager.PERMISSION_GRANTED) {
@@ -361,6 +485,19 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == 41 || requestCode == 42) {
+            val wifi = updateConnections()
+            if (requestCode == 41) {
+                val payload = pendingPcQr
+                pendingPcQr = null
+                val startHotspot = retryHotspot
+                retryHotspot = false
+                if (wifi && payload != null) connectPcQr(payload)
+                else if (wifi && startHotspot) startDirectLink()
+                else if (wifi) updateDashboard("Wi-Fi is on. Ready to connect.")
+            }
+            return
+        }
         if (requestCode == SCAN_PC_QR) {
             val payload = if (resultCode == RESULT_OK) data?.getStringExtra(LiveQrActivity.EXTRA_QR) else null
             if (payload != null) connectPcQr(payload)
@@ -386,6 +523,7 @@ class MainActivity : Activity() {
         connectionDialog?.dismiss()
         paired?.wifi?.close()
         worker.shutdownNow()
+        storageWorker.shutdownNow()
         dashboardReady = false
         dashboard.removeJavascriptInterface("ZShare")
         dashboard.destroy()

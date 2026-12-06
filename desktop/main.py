@@ -9,8 +9,10 @@ from pathlib import Path
 from threading import Event
 from PySide6.QtCore import Qt, Signal, QThread, QTimer
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPushButton,
+from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QLabel, QPushButton, QProgressBar,
     QFileDialog, QScrollArea, QDialog, QListWidget, QFrame, QHBoxLayout, QStyle)
+from ztp.device_insights import connection_status, format_bytes, storage_snapshot
+from ztp.insight_widgets import TransferPanel
 from ztp.direct_link import DirectLink, remove_profile
 from ztp.qr_camera import scan_camera
 from ztp.lan_pairing import LanPairing
@@ -32,6 +34,7 @@ class Job(QThread):
     result = Signal(str)
     paired = Signal(object)
     qr_ready = Signal(str)
+    data = Signal(object)
     def __init__(self, action):
         super().__init__()
         self.action = action
@@ -67,6 +70,10 @@ def main(smoke_directory=None):
         QPushButton#primary:disabled {background:#405b59;color:#cfdfdc}
         QPushButton#tile {padding:17px 15px;min-height:44px;text-align:left;font-size:17px;font-weight:750}
         QPushButton#text {background:transparent;color:#cec4ff;border:0}
+        QFrame#insight {background:#151a2c;border:1px solid #2a3147;border-radius:14px}
+        QFrame#insight QLabel {background:transparent}
+        QProgressBar {min-height:8px;max-height:8px;border:0;border-radius:4px;background:#303851}
+        QProgressBar::chunk {background:#a9f5d6;border-radius:4px}
     """)
     outer = QVBoxLayout(window)
     outer.setContentsMargins(0, 0, 0, 0)
@@ -116,6 +123,9 @@ def main(smoke_directory=None):
     activity = QLabel("Activity")
     activity.setObjectName("section")
     layout.addWidget(activity)
+    telemetry = TransferPanel()
+    telemetry.hide()
+    layout.addWidget(telemetry)
     identity = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ZShare" / "identity"
     if smoke_directory is not None:
         identity = smoke_directory / "identity"
@@ -137,6 +147,134 @@ def main(smoke_directory=None):
     transfer_buttons = []
     footer = QHBoxLayout()
     layout.addLayout(footer)
+
+    inspector_stop = Event()
+    inspection = None
+    connection_check = None
+    last_connection = {}
+
+    def show_storage():
+        nonlocal inspection
+        if inspection is not None and inspection.isRunning():
+            return
+        inspector_stop.clear()
+        dialog = QDialog(window)
+        dialog.setWindowTitle("Device storage")
+        dialog.resize(510, 405)
+        panel = QVBoxLayout(dialog)
+        holder = QScrollArea(dialog)
+        holder.setWidgetResizable(True)
+        pane = QWidget()
+        rows = QVBoxLayout(pane)
+        rows.setAlignment(Qt.AlignmentFlag.AlignTop)
+        notice = QLabel("Checking storage and readable file categories…")
+        rows.addWidget(notice)
+        holder.setWidget(pane)
+        panel.addWidget(holder)
+
+        def display(volumes):
+            if not dialog.isVisible():
+                return
+            notice.setText("Used, free and total space. Categories cover files ZShare could scan.")
+            for root, size, categories, partial in volumes:
+                card = QFrame()
+                card.setObjectName("insight")
+                content = QVBoxLayout(card)
+                content.addWidget(QLabel(root))
+                if size is None:
+                    content.addWidget(QLabel("Storage unavailable"))
+                else:
+                    content.addWidget(QLabel(f"{format_bytes(size.used)} used  ·  {format_bytes(size.free)} free  ·  "
+                                             f"{format_bytes(size.total)} total"))
+                    bar = QProgressBar()
+                    bar.setTextVisible(False)
+                    bar.setValue(round(size.used * 100 / max(size.total, 1)))
+                    bar.setAccessibleName(f"Used space on {root}")
+                    content.addWidget(bar)
+                    colors = ("#94e7cf", "#ada2ec", "#76b8e3", "#ffc78c", "#db9ad5", "#687796")
+                    for (name, amount), color in zip(categories.items(), colors):
+                        if not amount:
+                            continue
+                        label = QLabel(f"{name} · {format_bytes(amount)}")
+                        content.addWidget(label)
+                        segment = QProgressBar()
+                        segment.setTextVisible(False)
+                        segment.setRange(0, 1000)
+                        segment.setValue(round(amount * 1000 / max(size.total, 1)))
+                        segment.setStyleSheet(f"QProgressBar::chunk {{background:{color}}}")
+                        segment.setAccessibleName(f"{name} usage on {root}")
+                        content.addWidget(segment)
+                    if partial:
+                        content.addWidget(QLabel("Partial breakdown · protected or unscanned files are grouped in Other."))
+                rows.addWidget(card)
+            if not volumes:
+                notice.setText("No local storage volumes were reported.")
+
+        def read_storage(_):
+            try:
+                inspection.data.emit(storage_snapshot(inspector_stop))
+                return ""
+            except Exception as error:
+                return str(error)
+
+        inspection = Job(read_storage)
+        inspection.data.connect(display)
+        inspection.result.connect(lambda text: notice.setText(text) if text and dialog.isVisible() else None)
+        dialog.finished.connect(lambda _: inspector_stop.set())
+        inspection.finished.connect(lambda: dialog.deleteLater() if not dialog.isVisible() else None)
+        dialog.finished.connect(lambda _: dialog.deleteLater() if not inspection.isRunning() else None)
+        inspection.start()
+        dialog.open()
+
+    storage_button = QPushButton("Storage")
+    storage_button.setObjectName("text")
+    storage_button.clicked.connect(show_storage)
+    footer.addWidget(storage_button)
+    connection_panel = QFrame()
+    connection_panel.setObjectName("insight")
+    connection_box = QVBoxLayout(connection_panel)
+    connection_hint = QLabel("Checking Wi-Fi and Windows services…")
+    connection_hint.setWordWrap(True)
+    connection_box.addWidget(connection_hint)
+    connection_actions = QHBoxLayout()
+    connection_box.addLayout(connection_actions)
+
+    def update_connection_status(result):
+        last_connection.update(result)
+        connection_hint.setText("  ·  ".join(f"{name}: {value}" for name, value in result.items()))
+        if result.get("Wi-Fi") in ("Off", "Disabled") or result.get("WLAN AutoConfig") != "Running":
+            connection_hint.setStyleSheet("color:#ffcc9b")
+        else:
+            connection_hint.setStyleSheet("")
+        connection_hint.setToolTip("Wi-Fi and WLAN AutoConfig support Direct Link. Bluetooth is optional.")
+
+    def refresh_connections():
+        nonlocal connection_check
+        if connection_check is not None and connection_check.isRunning():
+            return
+
+        def check(_):
+            connection_check.data.emit(connection_status(root / "ZShare.Hotspot.exe"))
+            return ""
+
+        connection_check = Job(check)
+        connection_check.data.connect(update_connection_status)
+        connection_check.start()
+
+    if sys.platform == "win32":
+        layout.addWidget(connection_panel)
+        for label, uri in (("Wi-Fi settings", "ms-settings:network-wifi"),
+                           ("Bluetooth settings", "ms-settings:bluetooth")):
+            button = QPushButton(label)
+            button.clicked.connect(lambda checked=False, target=uri: os.startfile(target))
+            connection_actions.addWidget(button)
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(refresh_connections)
+        connection_actions.addWidget(refresh)
+        if smoke_directory is None:
+            QTimer.singleShot(0, refresh_connections)
+            app.applicationStateChanged.connect(
+                lambda state: refresh_connections() if state == Qt.ApplicationState.ApplicationActive else None)
 
     def sync_controls(working=False):
         connected = paired is not None
@@ -210,6 +348,14 @@ def main(smoke_directory=None):
     def show_pc_qr(use_hotspot):
         nonlocal job
         if job is not None and job.isRunning():
+            return
+        if use_hotspot and last_connection.get("Wi-Fi") in ("Off", "Disabled"):
+            status.setText("Wi-Fi is off. Turn it on in Wi-Fi settings and try again.")
+            refresh_connections()
+            return
+        if use_hotspot and last_connection.get("WLAN AutoConfig") == "Stopped":
+            status.setText("WLAN AutoConfig is stopped. Start it in Windows Services, then try again.")
+            refresh_connections()
             return
         cancel = Event()
         dialog = QDialog(window)
@@ -382,23 +528,38 @@ def main(smoke_directory=None):
             completed = 0
             meter = None
             last_update = 0.0
+            pending_bytes = 0
+            previous_bytes = 0
+            speed = 0.0
 
             def begin(name, size):
-                nonlocal meter
+                nonlocal meter, last_update, pending_bytes, previous_bytes, speed
                 meter = Progress(size)
+                pending_bytes = previous_bytes = 0
+                speed = 0.0
+                last_update = time.monotonic()
+                job.data.emit((0, size, 0.0, None, True))
                 return True
 
-            def progress(count):
-                nonlocal last_update
-                meter.advance(count)
+            def progress(delta):
+                nonlocal last_update, pending_bytes, previous_bytes, speed
+                pending_bytes += delta
                 now = time.monotonic()
-                if now - last_update < 0.2 and meter.done != meter.total:
+                elapsed = now - last_update
+                if elapsed < 0.2 and meter.done + pending_bytes != meter.total:
                     return
+                meter.advance(pending_bytes)
+                pending_bytes = 0
                 last_update = now
                 snap = meter.snapshot()
-                eta = f"{snap.eta_seconds:.0f}s" if snap.eta_seconds is not None else "…"
-                report(f"File {completed + 1}/{count}  •  {snap.percent:.1f}%  •  {snap.transferred:,} bytes  •  "
-                       f"{snap.bytes_per_second / 1048576:.1f} MiB/s  •  ETA {eta}")
+                if elapsed > 0:
+                    sample = (snap.transferred - previous_bytes) / elapsed
+                    speed = 0.65 * speed + 0.35 * sample if speed else sample
+                previous_bytes = snap.transferred
+                remaining = snap.total - snap.transferred
+                eta = remaining / speed if speed > 0 else None
+                job.data.emit((snap.transferred, snap.total, speed, eta, False))
+                report(f"File {completed + 1}/{count}  ·  {snap.percent:.0f}%")
 
             with tempfile.TemporaryDirectory() as temp:
                 trust = Path(temp) / "peer.pem"
@@ -464,6 +625,7 @@ def main(smoke_directory=None):
         status.setText("Waiting for peer…" if receiving else "Preparing file…")
         job = Job(action)
         job.progress.connect(status.setText)
+        job.data.connect(telemetry.update_snapshot)
         job.result.connect(status.setText)
         job.finished.connect(sync_controls)
         stop.show()
@@ -480,6 +642,7 @@ def main(smoke_directory=None):
     layout.addStretch()
     sync_controls()
     app.aboutToQuit.connect(stopping.set)
+    app.aboutToQuit.connect(inspector_stop.set)
     app.aboutToQuit.connect(lambda: [dialog.reject() for dialog in window.findChildren(QDialog) if dialog.isVisible()])
     window.show()
     if smoke_directory is not None:
@@ -495,10 +658,17 @@ def main(smoke_directory=None):
             import subprocess
             subprocess.run([str(root / "ZShare.Hotspot.exe"), "--smoke-test"],
                            check=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
-        QTimer.singleShot(100, app.quit)
+        telemetry.update_snapshot((0, 1024, 0.0, None, True))
+        telemetry.update_snapshot((512, 1024, 2048.0, 0.25, False))
+        if "2.0 KiB/s" not in telemetry.headline.text():
+            raise RuntimeError("Transfer dashboard check failed")
+        QTimer.singleShot(250, app.quit)
     result = app.exec()
     if job is not None:
         job.wait()
+    for background in (inspection, connection_check):
+        if background is not None:
+            background.wait()
     disconnect()
     return result
 

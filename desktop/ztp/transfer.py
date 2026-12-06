@@ -98,8 +98,11 @@ def receive_file(stream, directory, approve, progress=None, *, on_offer=None):
                 raise ValueError("Integrity mismatch")
             output.flush()
             os.fsync(output.fileno())
-        # Atomic no-overwrite publication on filesystems supporting hard links.
-        os.link(temporary, target)
+        # Windows rename is atomic and refuses to replace an existing destination.
+        if os.name == "nt":
+            os.rename(temporary, target)
+        else:
+            os.link(temporary, target)
         send_frame(stream, {"type":"complete","id":transfer_id})
         return target
     finally:

@@ -2,9 +2,35 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Windows.Devices.WiFiDirect;
+using Windows.Devices.Radios;
 
 if (args.Contains("--smoke-test"))
     return 0;
+
+if (args.Contains("--status"))
+{
+    try
+    {
+        var radios = await Radio.GetRadiosAsync();
+        string State(RadioKind kind)
+        {
+            var matches = radios.Where(radio => radio.Kind == kind).ToArray();
+            if (matches.Any(radio => radio.State == RadioState.On))
+                return "On";
+            return matches.Length == 0 ? "Unavailable" : matches[0].State.ToString();
+        }
+        Console.WriteLine(JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            ["Wi-Fi"] = State(RadioKind.WiFi),
+            ["Bluetooth"] = State(RadioKind.Bluetooth)
+        }));
+        return 0;
+    }
+    catch
+    {
+        return 1;
+    }
+}
 
 var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var clients = new ConcurrentDictionary<string, WiFiDirectDevice>();

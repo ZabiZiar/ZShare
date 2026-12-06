@@ -41,13 +41,14 @@ class TransferInstrumentation : Instrumentation() {
                     val web = container.getChildAt(0) as android.webkit.WebView
                     web.evaluateJavascript(
                         "document.title === 'ZShare Studio' && document.querySelectorAll('input').length === 0" +
-                            " && document.getElementById('send').disabled && document.getElementById('scan').dataset.action === 'scan' && typeof ZShare.action === 'function'"
+                            " && typeof showStorage === 'function' && typeof showTransfer === 'function' && document.getElementById('send').disabled && document.getElementById('scan').dataset.action === 'scan' && typeof ZShare.action === 'function'"
                     ) { result.complete(it) }
                 }
                 if (runCatching { result.get(5, TimeUnit.SECONDS) }.getOrNull() == "true") break
                 check(android.os.SystemClock.elapsedRealtime() < deadline) { "Dashboard failed to load" }
                 Thread.sleep(100)
             }
+            check(DeviceStorage.snapshot(app).length() > 0) { "No Android storage volumes reported" }
             uiAutomation.grantRuntimePermission(app.packageName, android.Manifest.permission.CAMERA)
             val monitor = addMonitor(LiveQrActivity::class.java.name, null, false)
             try {

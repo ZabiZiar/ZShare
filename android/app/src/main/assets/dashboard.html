@@ -45,6 +45,19 @@ h2{font-size:15px;margin:22px 0 9px;font-weight:740;letter-spacing:.1px}
 .footer{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px}
 .text{min-height:44px;padding:8px 2px;background:none;color:var(--lav);font-size:13px;display:inline-flex;align-items:center;gap:6px}
 .text svg{width:17px;height:17px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:13px;margin-top:8px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.detail{font-size:12px;color:var(--muted)}
+.warning{color:#ffcc9b}
+.track{height:8px;border-radius:8px;background:#29334f;overflow:hidden;margin:9px 0}
+.track i{display:block;height:100%;width:0;background:linear-gradient(90deg,#76d0c9,var(--mint));transition:width .23s ease-out}
+.speeds{width:100%;height:53px;display:block;color:var(--mint)}
+.drive{padding:11px 0;border-bottom:1px solid var(--line)}
+.drive:last-child{border-bottom:0}
+.drive ul{padding:0;list-style:none;font-size:12px;color:var(--muted);margin:6px 0 0}
+.slices{display:flex;overflow:hidden;height:6px;border-radius:6px;background:#29334f}
+.slices span{height:100%}
+@media(prefers-reduced-motion:reduce){.track i{transition:none}}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -62,8 +75,26 @@ h2{font-size:15px;margin:22px 0 9px;font-weight:740;letter-spacing:.1px}
 <button class="tile" data-action="send" id="send" disabled><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/></svg></span><strong>Send</strong><small>Choose files to share</small></button>
 <button class="tile receive" data-action="receive" id="receive" disabled><span class="icon"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></span><strong>Receive</strong><small>Get files from your PC</small></button>
 </div></section>
+<section aria-labelledby="connection"><h2 id="connection">Connection checks</h2>
+<div class="panel">
+<div class="row"><span id="wifi-state">Checking Wi-Fi…</span><button class="text" data-action="wifi" id="wifi-action">Wi-Fi controls</button></div>
+<div class="row"><span id="bt-state">Checking Bluetooth…</span><button class="text" data-action="bluetooth" id="bt-action">Bluetooth controls</button></div>
+<p class="detail">Direct Link needs Wi-Fi. Bluetooth is optional.</p>
+</div></section>
 <section aria-labelledby="activity"><h2 id="activity">Activity</h2><div class="status" id="status" role="status">Ready to connect.</div>
+<div id="telemetry" class="panel" hidden>
+<div class="row"><strong id="speed" dir="ltr"></strong><span id="amount" class="detail" dir="ltr"></span></div>
+<div class="track" id="progress" role="progressbar" aria-label="Current file progress" aria-valuemin="0" aria-valuemax="100"><i id="fill"></i></div>
+<svg class="speeds" viewBox="0 0 240 48" preserveAspectRatio="none" aria-hidden="true"><path id="trace"/></svg>
+<span class="detail" id="eta"></span>
+</div>
 <div class="footer"><button class="text" data-action="history"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 2.5 6.3M3 7v5h5m4-5v5l3 2"/></svg>Recent transfers</button><button class="text" data-action="stop" id="stop" hidden>Stop transfer</button><button class="text" data-action="disconnect" id="disconnect" hidden>Disconnect</button></div>
+</section>
+<section aria-labelledby="storage-title"><h2 id="storage-title">Storage</h2>
+<div class="panel"><div class="row">
+<button class="text" data-action="storage">Scan storage</button><button class="text" data-action="media">Grant media access</button>
+</div><p class="detail">Includes mounted internal storage and SD cards. Media details reflect Android permissions.</p>
+<div id="volumes" aria-live="polite"></div></div>
 </section>
 </main>
 <script>
@@ -86,9 +117,73 @@ window.renderDashboard = (message, connected, busy, transferring) => {
   byId('stop').hidden = !transferring;
   byId('disconnect').hidden = !connected || busy;
 };
+const series = [];
+const bytesText = bytes => {
+  const units = ['B','KiB','MiB','GiB','TiB'];
+  let value = Math.max(0,bytes), i = 0;
+  while (value >= 1024 && i < units.length - 1) { value /= 1024; i++; }
+  return value.toFixed(i ? 1 : 0) + ' ' + units[i];
+};
+window.showConnections = (wifi, bt) => {
+  byId('wifi-state').textContent = wifi ? 'Wi-Fi on' : 'Wi-Fi off';
+  byId('wifi-state').classList.toggle('warning', !wifi);
+  byId('wifi-action').textContent = wifi ? 'Wi-Fi controls' : 'Turn on Wi-Fi';
+  byId('bt-state').textContent = 'Bluetooth · ' + bt;
+  byId('bt-action').hidden = bt === 'Unavailable' || bt === 'On';
+  byId('bt-action').textContent = bt === 'Off' ? 'Turn on Bluetooth' : 'Allow Bluetooth access';
+};
+window.showTransfer = (sent, total, speed, reset) => {
+  if (reset) series.length = 0;
+  series.push(speed);
+  if (series.length > 30) series.shift();
+  const percent = total ? Math.min(100, sent * 100 / total) : 0;
+  byId('telemetry').hidden = false;
+  byId('speed').textContent = bytesText(speed) + '/s';
+  byId('amount').textContent = bytesText(sent) + ' / ' + bytesText(total);
+  byId('fill').style.width = percent + '%';
+  byId('progress').setAttribute('aria-valuenow', Math.round(percent));
+  const remaining = Math.ceil((total - sent) / speed);
+  byId('eta').textContent = speed > 0 && remaining > 0 ? remaining + ' s remaining' : '';
+  const ceiling = Math.max(1,...series);
+  byId('trace').setAttribute('d',series.map((v,i) => (i?'L':'M') + (i*240/29) + ',' + (46 - v*44/ceiling)).join(' '));
+};
+window.showStorageError = () => { byId('volumes').textContent = 'Could not read storage. Try again.'; };
+window.showStorage = volumes => {
+  const root = byId('volumes');
+  root.replaceChildren();
+  const colors = ['#93e5cb','#afa6f5','#71b9df','#637291'];
+  for (const volume of volumes) {
+    const card = document.createElement('div'); card.className = 'drive';
+    const label = document.createElement('strong'); label.textContent = volume.name;
+    card.append(label);
+    const details = document.createElement('p'); details.className = 'detail';
+    details.textContent = volume.total ? bytesText(volume.used) + ' used · ' +
+      bytesText(volume.free) + ' free · ' + bytesText(volume.total) + ' total' : 'Unavailable or unmounted';
+    card.append(details);
+    if (volume.total) {
+      const slices = document.createElement('div'); slices.className = 'slices';
+      const list = document.createElement('ul');
+      Object.entries(volume.categories).forEach(([name, bytes], index) => {
+        if (!bytes) return;
+        const slice = document.createElement('span');
+        slice.style.width = (100 * bytes / volume.total) + '%';
+        slice.style.background = colors[index % colors.length];
+        slices.append(slice);
+        const item = document.createElement('li'); item.textContent = name + ' · ' + bytesText(bytes);
+        list.append(item);
+      });
+      card.append(slices, list);
+    }
+    root.append(card);
+  }
+  if (!root.children.length) root.textContent = 'No storage volumes reported by Android.';
+};
 document.addEventListener('click', event => {
   const button = event.target.closest('button[data-action]');
-  if (button && !button.disabled && window.ZShare) window.ZShare.action(button.dataset.action);
+  if (button && !button.disabled && window.ZShare) {
+    if (button.dataset.action === 'storage') byId('volumes').textContent = 'Reading storage…';
+    window.ZShare.action(button.dataset.action);
+  }
 });
 </script>
 </body>

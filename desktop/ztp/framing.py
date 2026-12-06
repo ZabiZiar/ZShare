@@ -44,8 +44,15 @@ def send_payload(stream, source, length, progress=None):
     validate_length(length)
     digest = hashlib.sha256()
     remaining = length
+    readinto = getattr(source, "readinto", None)
+    buffer = memoryview(bytearray(min(BUFFER, length))) if readinto else None
     while remaining:
-        chunk = source.read(min(BUFFER, remaining))
+        limit = min(BUFFER, remaining)
+        if readinto:
+            count = readinto(buffer[:limit])
+            chunk = buffer[:count] if count else b""
+        else:
+            chunk = source.read(limit)
         if not chunk:
             raise EOFError("Source truncated")
         stream.sendall(chunk)
@@ -59,8 +66,15 @@ def receive_payload(stream, destination, length, progress=None):
     validate_length(length)
     digest = hashlib.sha256()
     remaining = length
+    recv_into = getattr(stream, "recv_into", None)
+    buffer = memoryview(bytearray(min(BUFFER, length))) if recv_into else None
     while remaining:
-        chunk = stream.recv(min(BUFFER, remaining))
+        limit = min(BUFFER, remaining)
+        if recv_into:
+            count = recv_into(buffer, limit)
+            chunk = buffer[:count]
+        else:
+            chunk = stream.recv(limit)
         if not chunk:
             raise EOFError("Transfer interrupted")
         if destination.write(chunk) != len(chunk):
